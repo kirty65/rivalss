@@ -11,9 +11,9 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "7111383b", size = 25946, parts = {25946}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "1852f867", size = 40472, parts = {40472}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "448c7890", size = 8241, parts = {8241}, keep = false},
-    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "1b887bd0", size = 14073, parts = {14073}, keep = false},
+    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "7acb0f06", size = 15080, parts = {15080}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "5712866c", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
@@ -109,7 +109,9 @@ local code = [==[
      Apache License 2.0, keep the NOTICE file.
      Modified copy (Plus): render-rate tracking with a head/body choice, sticky
      target pick, reload and swap fixes, unstick, practice target restored,
-     yaw-rotated maps handled. ]]
+     yaw-rotated maps handled. Pro counters: motion tracking with lead and jump
+     prediction, strafe-reversal reads, peek hold with pre-aim, dodge strafing,
+     slide-hop, and a hit-cone fire gate. ]]
 
 local mode = ... -- "plain" skips the menu
 if getgenv().NLRivalsAI then getgenv().NLRivalsAI.unload() end
@@ -127,12 +129,29 @@ local opts = {
 	aim = 1, look = 1, react = 0, err = 0, reload = 0.5,
 	zoom = true, jump = true, slide = true, swap = true, target = true, text = mode == "plain",
 	track = true, head = true, smart = true,
+	pro = true, lead = true, dodge = true, hop = true, gate = true, peek = true,
 }
 local D = {
 	opt = opts, gunsonly = true, on = false, heat = 0.6, held = {}, log = {},
-	stats = {steps = 0, shots = 0, hits = 0, kills = 0}, cons = {},
+	stats = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0}, cons = {},
+	trk = {},
 }
 getgenv().NLRivalsAI = D
+
+-- Pro counter tuning. Distances in studs, time in seconds, speed in studs/s.
+-- The arena gravity is 49.05; lead is one 15 Hz tick ahead, capped for fast peaks.
+local PRO = {
+	lead = 0.075, leadMax = 2.8, leadYMax = 1.6, grav = 49.05,
+	revHold = 0.18, revLead = 0.3, revGap = 0.1,
+	revAim = 0.30, erraticWindow = 0.75, airDist = 28, bodyDist = 70,
+	threatDot = 0.94, threatBonus = 0.05, lowHp = 60, lowBonus = 0.03, stickyBonus = 0.07,
+	peekKeep = 0.45, peekDist = 90,
+	dodgeBase = 0.34, dodgeJit = 0.14, dodgeMin = 0.26, dodgeMax = 0.55, dodgeDist = 68, dodgeWall = 0.15,
+	hurtWithin = 0.12, minFlip = 0.16,
+	hopMin = 0.35, hopMax = 0.88, hopSpeed = 5,
+	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
+	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
+}
 
 local KEY = {
 	W = 0x57, A = 0x41, S = 0x53, D = 0x44, Space = 0x20,
@@ -154,7 +173,7 @@ end
 
 local function release()
 	for key, down in D.held do if down then hold(key, false) end end
-	D.turn, D.aim, D.aimId = nil, nil, nil
+	D.turn, D.aim, D.aimId, D.peek, D.lock = nil, nil, nil, false, false
 end
 
 local text = Drawing.new("Text")
@@ -302,7 +321,7 @@ local function hitGhost(gun)
 	local head, body = boxHit(o, d, r + Vector3.new(0, 1.75, 0), Vector3.one),
 		boxHit(o, d, r - Vector3.new(0, 1, 0), Vector3.new(1.5, 2, 1.5))
 	local t = math.min(head or 1e9, body or 1e9)
-	D.stats.shots += 1
+	D.stats.shots = (D.stats.shots or 0) + 1
 	if weapon.melee > 0 then
 		head = nil
 		t = body or 1e9
@@ -313,10 +332,10 @@ local function hitGhost(gun)
 			return
 		end
 		if D.katana and g.dfc <= 0 then g.df, g.dfc = 1, 5 end
-		D.stats.hits += 1
+		D.stats.hits = (D.stats.hits or 0) + 1
 		g.hp -= (head and head <= t) and weapon.crit or weapon.damage
 		if g.hp <= 0 then
-			D.stats.kills += 1
+			D.stats.kills = (D.stats.kills or 0) + 1
 			D.ghost = nil
 		end
 	end
@@ -325,7 +344,7 @@ end
 local state = {
 	eq = 0, rel = 0, cd = 0, slide = 0, slcd = 0, ads = 0, rl = false,
 	pdx = {0, 0}, sn = 9, ky = 0, kp = 0, lv = Vector3.zero, mk = 0, sy = 0,
-	tid = nil, bail = nil,
+	tid = nil, bail = nil, dodgeDir = 0, dodgeNext = 0, dodgeFlip = -9, hurtPending = false,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -392,6 +411,105 @@ local function checkKatana(p, char, e, dist)
 	e.df, e.dfc = (up or now - last.at < 1) and 1 or 0, math.clamp(5 - (now - last.at), 0, 5)
 end
 
+local function updateTrack(id, wp, raw, eye, now, gnd)
+	local tr = D.trk[id]
+	if not tr or now - tr.t > PRO.trkLife or (wp - tr.pos).Magnitude > 40 then
+		tr = {pos = wp, vel = raw, lat = 0, revAt = -9, rev2 = -9, revs = 0, t = now, gnd = gnd}
+		D.trk[id] = tr
+		return tr
+	end
+	local dt = math.clamp(now - tr.t, 1 / 120, 0.2)
+	local prev = tr.pos
+	if raw.Magnitude < PRO.velMin then raw = (wp - prev) / dt end
+	if raw.Magnitude > PRO.velMax then raw = raw.Unit * PRO.velMax end
+	local k = 1 - math.exp(-dt / PRO.velTau)
+	tr.vel += (raw - tr.vel) * k
+	tr.pos, tr.t, tr.gnd = wp, now, gnd
+	-- lateral velocity against the eye-to-target line: a sign flip is a strafe reversal
+	local dx, dz = wp.X - eye.X, wp.Z - eye.Z
+	local len = math.sqrt(dx * dx + dz * dz)
+	if len > 1e-3 then
+		local rx, rz = dz / len, -dx / len
+		local lat = tr.vel.X * rx + tr.vel.Z * rz
+		if math.abs(lat) >= PRO.revVel and tr.lat * lat < 0 and math.abs(tr.lat) >= PRO.revVel
+			and now - (tr.revAt or -9) >= PRO.revGap then
+			tr.rev2 = tr.revAt or -9
+			tr.revAt = now
+			tr.revs = (tr.revs or 0) + 1
+			D.stats.reversals = (D.stats.reversals or 0) + 1
+		end
+		tr.lat = lat
+	end
+	return tr
+end
+
+-- World point to aim at for a target. Pro mode leads velocity/fall, shifts to the
+-- body on erratic strafers or long/air shots, and falls back to the raw hitbox
+-- when the lead point is behind a wall. `hold` is the peek pre-aim path.
+local function chooseAim(a, eyeP)
+	local wp
+	if a.ghost then
+		wp = D.ghost and toWorld(D.ghost.pos)
+	else
+		local part = a.part
+		if part and part.Parent then wp = part.Position - Vector3.new(0, 3, 0) end
+	end
+	if not wp then return end
+	local tr = D.trk[a.id or "target"]
+	local now = os.clock()
+	local dist = (wp - eyeP).Magnitude
+	local wantHead = opts.head
+	local off = Vector3.zero
+	if opts.pro and tr then
+		if not a.ghost then
+			local revAge = now - (tr.revAt or -9)
+			local erratic = revAge < PRO.revAim or (now - (tr.rev2 or -9)) < PRO.erraticWindow
+			if erratic or dist > PRO.bodyDist or (not tr.gnd and dist > PRO.airDist) then wantHead = false end
+		end
+		if opts.lead then
+			local age = math.max(0, now - (tr.revAt or -9))
+			local scale = 1
+			if age < PRO.revHold then scale = PRO.revLead + (1 - PRO.revLead) * (age / PRO.revHold) end
+			local lx, lz = tr.vel.X * PRO.lead * scale, tr.vel.Z * PRO.lead * scale
+			local flat = math.sqrt(lx * lx + lz * lz)
+			if flat > PRO.leadMax then lx, lz = lx / flat * PRO.leadMax, lz / flat * PRO.leadMax end
+			local ly = 0
+			if not tr.gnd then
+				ly = math.clamp(tr.vel.Y * PRO.lead - 0.5 * PRO.grav * PRO.lead * PRO.lead, -PRO.leadYMax, PRO.leadYMax)
+			end
+			off = Vector3.new(lx, ly, lz)
+		end
+	end
+	local leaded = off.Magnitude > 1e-4
+	local function pick(offY, radius, isHead)
+		local p = wp + off + Vector3.new(0, offY, 0)
+		if a.hold or clear(eyeP, p) then return p, radius, isHead end
+		if leaded then
+			p = wp + Vector3.new(0, offY, 0)
+			if clear(eyeP, p) then return p, radius, isHead end
+		end
+	end
+	if wantHead then
+		local at, rad, hd = pick(4.75, PRO.headRad, true)
+		if at then return at, rad, hd end
+	end
+	local at, rad, hd = pick(2.0, PRO.bodyRad, false)
+	if at then return at, rad, hd end
+	if not wantHead and opts.head then return pick(4.75, PRO.headRad, true) end
+end
+
+local function trackAim()
+	local a = D.aim
+	if not a then return end
+	local eyeP = cam.CFrame.Position
+	local at = chooseAim(a, eyeP)
+	if not at then return end
+	local d = at - eyeP
+	local flat = math.sqrt(d.X * d.X + d.Z * d.Z)
+	if flat < 1e-4 then return end
+	return math.atan2(d.X, d.Z), math.atan2(d.Y, flat), true
+end
+
 local seenAt = {}
 local function decide()
 	local char = me.Character
@@ -431,6 +549,7 @@ local function decide()
 	for i, g in loadout do if g.name == held then slot = i - 1 end end
 	local g = loadout[slot + 1]
 	local weapon = guns[g.name]
+	local now = os.clock()
 
 	-- the hotbar gives us ammo but no timers, count those down here
 	if state.slot ~= slot then
@@ -438,7 +557,7 @@ local function decide()
 	elseif state.ammo and g.ammo < state.ammo then
 		state.cd = weapon.cooldown
 		state.rl = false
-		state.shot = os.clock()
+		state.shot = now
 		if D.ghost then for _ = 1, state.ammo - g.ammo do hitGhost(g.name) end end
 	end
 	if state.rl and (g.ammo > (state.ammo or 0) and weapon.seg == 0 or state.rel <= 0) then state.rl = false end
@@ -446,7 +565,7 @@ local function decide()
 	if g.ammo <= 0 and g.res > 0 and not state.rl and weapon.melee == 0 and state.eq <= 0 then
 		state.rl, state.rel = true, weapon.rl
 	end
-	if state.hp and hum.Health < state.hp - 1 then state.hurt = os.clock() end
+	if state.hp and hum.Health < state.hp - 1 then state.hurt = now end
 	state.hp = hum.Health
 	-- sliding downhill resets the timer
 	if state.slide > 0 and D.org then
@@ -541,11 +660,18 @@ local function decide()
 		return say("waiting for an opponent in your duel")
 	end
 
+	if opts.pro then
+		for id, tr in D.trk do if now - tr.t > PRO.trkDrop then D.trk[id] = nil end end
+		for _, f in foes do
+			if f.alive then updateTrack(f.id or "target", f.wp, rotV(f.vel), eye, now, f.gnd) end
+		end
+	end
+
 	for _, f in foes do
 		local feet = f.wp
 		f.vis = f.alive and (clear(eye, feet + Vector3.new(0, 4.7, 0)) or clear(eye, feet + Vector3.new(0, 2.5, 0)))
 		-- don't restart the reaction timer on a quick peek
-		local id, now = f.id or "target", os.clock()
+		local id = f.id or "target"
 		local seen = seenAt[id] or {last = -9}
 		seenAt[id] = seen
 		if f.vis then
@@ -604,7 +730,7 @@ local function decide()
 	D.A, D.M, D.foes = act, self, foes
 
 	local dy, dp = info.yaw[act.yaw + 1], info.pitch[act.pitch + 1]
-	local aimYaw, aimPitch, now = wrap(yaw + dy), math.clamp(pitch + dp, -1.35, 1.35), os.clock()
+	local aimYaw, aimPitch = wrap(yaw + dy), math.clamp(pitch + dp, -1.35, 1.35)
 	-- a player behind a wall can line up better than the one we can see
 	local lock, near, hidden, raised = false, 9, 9, false
 	local aimDir = Vector3.new(math.sin(aimYaw) * math.cos(aimPitch), math.sin(aimPitch), math.cos(aimYaw) * math.cos(aimPitch))
@@ -615,7 +741,18 @@ local function decide()
 			if e.vis then
 				lock = true
 				if angle < near then near = angle end
-				if angle < bestAngle then best, bestAngle = e, angle end
+				local score = angle
+				if opts.pro then
+					local toUs = pos - e.pos
+					if toUs.Magnitude > 0.1 then
+						local u, ep = toUs.Unit, e.pit or 0
+						local dot = math.sin(e.yaw) * math.cos(ep) * u.X + math.sin(ep) * u.Y + math.cos(e.yaw) * math.cos(ep) * u.Z
+						if dot > PRO.threatDot then score -= PRO.threatBonus end
+					end
+					if (e.hp or 150) <= PRO.lowHp then score -= PRO.lowBonus end
+					if state.tid ~= nil and e.id == state.tid then score -= PRO.stickyBonus end
+				end
+				if score < bestAngle then best, bestAngle = e, score end
 			else
 				hidden = math.min(hidden, angle)
 			end
@@ -624,12 +761,22 @@ local function decide()
 	end
 	if lock and hidden < 0.26 and near > 0.26 then lock = false end
 	-- stay on the last target while it is still in view and not much further off the aim line
-	local target = best
-	if best and prev and prev.vis and prevAngle <= bestAngle + 0.12 then target = prev end
+	local target, peekHold = nil, false
+	if best then
+		target = best
+		if not opts.pro and prev and prev.vis and prevAngle <= bestAngle + 0.12 then target = prev end
+	elseif opts.pro and opts.peek and prev and prev.alive and not prev.vis then
+		local seen = seenAt[prev.id or "target"]
+		local age = seen and (now - seen.last) or 99
+		if age >= 0 and age <= PRO.peekKeep and (prev.wp - feetW).Magnitude <= PRO.peekDist then
+			target, peekHold = prev, true
+		end
+	end
 	raised = target ~= nil and (target.df or 0) > 0
 	state.tid = target and target.id or nil
-	if lock and target then
-		D.aim = {id = target.id, part = target.part, ghost = target.ghost or false}
+	D.peek = peekHold
+	if (lock or peekHold) and target then
+		D.aim = {id = target.id, part = target.part, ghost = target.ghost or false, hold = peekHold}
 		D.aimId = target.id
 	else
 		D.aim, D.aimId = nil, nil
@@ -645,6 +792,14 @@ local function decide()
 	if lock then
 		local err, t = math.rad(opts.err) * 4, os.clock() * 0.9
 		D.turn = {yaw = aimYaw + math.noise(t, 1.7) * err, pit = aimPitch + math.noise(t, 9.3) * err * 0.6}
+	elseif D.peek then
+		local ty, tp = trackAim()
+		local err, t = math.rad(opts.err) * 4, os.clock() * 0.9
+		if ty then
+			D.turn = {yaw = ty + math.noise(t, 1.7) * err, pit = tp + math.noise(t, 9.3) * err * 0.6}
+		else
+			D.turn = {yaw = state.ky, pit = state.kp}
+		end
 	elseif state.sn < 0.3 then
 		D.turn = {yaw = state.ky, pit = state.kp}
 	else
@@ -659,10 +814,11 @@ local function decide()
 	if raised then D.stats.held = (D.stats.held or 0) + 1 end
 
 	-- route says move but we are barely moving and the wall ahead is close: hop and side-step
+	local rootVel = root.AssemblyLinearVelocity
+	local hspeed = math.sqrt(rootVel.X * rootVel.X + rootVel.Z * rootVel.Z)
 	local smartJump, smartDir = false, 0
 	if opts.smart and act.move > 0 and self.gnd then
-		local v = root.AssemblyLinearVelocity
-		if math.sqrt(v.X * v.X + v.Z * v.Z) < 6 then
+		if hspeed < 6 then
 			local hi = ((act.move - 1) * 2) % 16
 			local c = math.min(self.lidar[hi * 3 + 2] or 1, self.lidar[hi * 3 + 3] or 1)
 			if c < 0.14 then
@@ -676,29 +832,102 @@ local function decide()
 	local fw, rt = act.move > 0 and math.cos(angle) or 0, act.move > 0 and -math.sin(angle) or 0
 	hold("W", fw > 0.38)
 	hold("S", fw < -0.38)
-	if smartDir ~= 0 then
+	-- pro dodge: alternate strafes on a jittered timer, flip early when hit, and avoid side walls
+	local dodgeDir = 0
+	if opts.pro and opts.dodge and nearVis <= PRO.dodgeDist then
+		local prevDir = state.dodgeDir
+		local dir, reset = prevDir, false
+		local function nextDodge()
+			return now + math.clamp(PRO.dodgeBase + (math.random() * 2 - 1) * PRO.dodgeJit, PRO.dodgeMin, PRO.dodgeMax)
+		end
+		if dir == 0 then
+			dir, reset = (math.random() < 0.5 and 1 or -1), true
+		elseif now >= state.dodgeNext then
+			dir, reset = -dir, true
+		elseif state.hurtPending or (state.hurt and now - state.hurt < PRO.hurtWithin) then
+			if now - state.dodgeFlip >= PRO.minFlip then
+				dir, reset, state.hurtPending = -dir, true, false
+			elseif state.hurt and now - state.hurt < PRO.hurtWithin then
+				state.hurtPending = true
+			end
+		end
+		-- lidar heading 4 is +90 degrees (left); 12 is -90 degrees (right)
+		local function blocked(side)
+			local h = side > 0 and 12 or 4
+			return math.min(self.lidar[h * 3 + 2] or 1, self.lidar[h * 3 + 3] or 1) < PRO.dodgeWall
+		end
+		if dir ~= 0 and blocked(dir) then
+			if not blocked(-dir) then
+				dir, reset = -dir, true
+			else
+				dir = 0
+			end
+		end
+		if reset then
+			state.hurtPending, state.dodgeFlip, state.dodgeNext = false, now, nextDodge()
+		end
+		state.dodgeDir = dir
+		if dir ~= 0 and dir ~= prevDir then D.stats.dodges = (D.stats.dodges or 0) + 1 end
+		dodgeDir = dir
+	else
+		state.dodgeDir, state.hurtPending = 0, false
+	end
+	if dodgeDir ~= 0 then
+		hold("D", dodgeDir > 0)
+		hold("A", dodgeDir < 0)
+	elseif smartDir ~= 0 then
 		hold("D", smartDir > 0)
 		hold("A", smartDir < 0)
 	else
 		hold("D", rt > 0.38)
 		hold("A", rt < -0.38)
 	end
-	hold("Space", act.jump == 1 or smartJump)
-	if act.low == 1 and self.gnd and state.slide <= 0 and state.slcd <= 0 and act.move > 0 then
+	-- pro slide-hop: jump out of a brain-started slide while it still carries speed
+	local canSlide = act.low == 1 and self.gnd and state.slide <= 0 and state.slcd <= 0 and act.move > 0
+	local slideHop = opts.pro and opts.hop and act.jump ~= 1 and state.slide >= PRO.hopMin and state.slide <= PRO.hopMax
+		and self.gnd and act.move > 0 and hspeed > PRO.hopSpeed
+	if slideHop then D.stats.hops = (D.stats.hops or 0) + 1 end
+	hold("Space", act.jump == 1 or smartJump or slideHop)
+	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
+	elseif slideHop then
+		hold("C", false)
 	elseif act.low == 2 then
 		hold("C", true)
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
-	if act.jump == 1 or smartJump then state.slide = 0 end
+	if act.jump == 1 or smartJump or slideHop then state.slide = 0 end
 	state.low = (act.low == 2 or state.slide > 0) and 1 or 0
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
 	hold("M2", ads)
 	state.ads = math.clamp(state.ads + (ads and DT / 0.2 * weapon.aim_speed or -DT / 0.12), 0, 1)
-	hold("M1", lock and act.fire == 1 and not raised)
-	if weapon.melee > 0 and lock and act.fire == 1 and state.cd <= 0 and state.eq <= 0 then
+	-- pro fire gate: only press M1 once the crosshair is inside the target hit cone
+	local wantFire = lock and act.fire == 1 and not raised
+	local gateOk = true
+	if wantFire and opts.pro and opts.gate then
+		gateOk = false
+		local eyeP = cam.CFrame.Position
+		local at, rad
+		if D.aim then at, rad = chooseAim(D.aim, eyeP) end
+		if at then
+			local d = at - eyeP
+			local dist = d.Magnitude
+			if dist > 1e-3 then
+				local adsMul = state.ads > 0.9 and (weapon.aim_spread or 1) or 1
+				local lowMul = state.low > 0 and 0.75 or 1
+				local spread = math.max(0, (weapon.spread or 0) * math.min(adsMul, lowMul))
+				local arc = math.atan(rad / dist) + math.rad(spread) + PRO.gatePad
+				local ang = math.acos(math.clamp(cam.CFrame.LookVector:Dot(d / dist), -1, 1))
+				gateOk = ang <= arc and (weapon.melee <= 0 or dist <= PRO.meleeReach)
+			end
+		end
+		if not gateOk then D.stats.gated = (D.stats.gated or 0) + 1 end
+	end
+	local fire = wantFire and gateOk
+	hold("M1", fire)
+	if weapon.melee > 0 and lock and act.fire == 1 and state.cd <= 0 and state.eq <= 0 and gateOk then
 		state.cd = weapon.cooldown
 		if D.ghost then hitGhost(g.name) end
 	end
@@ -720,9 +949,9 @@ local function decide()
 	end
 	if canReload and state.rl and now - (state.rtap or 0) > 0.4 then state.rtap = now end
 	hold("R", canReload and state.rl and now - (state.rtap or 0) < 0.1)
-	D.stats.steps += 1
+	D.stats.steps = (D.stats.steps or 0) + 1
 	say(("%s   %s %d   %s\nshots on target %d/%d   targets down %d"):format(
-		D.map.h.name, g.name, g.ammo, count > 0 and (count .. " opponent(s) in duel") or "practice target", D.stats.hits, D.stats.shots, D.stats.kills))
+		D.map.h.name, g.name, g.ammo, count > 0 and (count .. " opponent(s) in duel") or "practice target", (D.stats.hits or 0), (D.stats.shots or 0), (D.stats.kills or 0)))
 	return
 end
 
@@ -793,35 +1022,6 @@ local function ease(off, v, t, top, dt)
 	return -c + (c + q) * e, (v - o * q) * e
 end
 
--- re-read the target every frame so the crosshair sits on the moving hitbox
-local function trackAim()
-	local a = D.aim
-	if not a then return end
-	local wp
-	if a.ghost then
-		wp = D.ghost and toWorld(D.ghost.pos)
-	else
-		local part = a.part
-		if part and part.Parent then wp = part.Position - Vector3.new(0, 3, 0) end
-	end
-	if not wp then return end
-	local eyeP = cam.CFrame.Position
-	local at
-	if opts.head then
-		local head = wp + Vector3.new(0, 4.75, 0)
-		if clear(eyeP, head) then at = head end
-	end
-	if not at then
-		local body = wp + Vector3.new(0, 2, 0)
-		if clear(eyeP, body) then at = body end
-	end
-	if not at then return end
-	local d = at - eyeP
-	local flat = math.sqrt(d.X * d.X + d.Z * d.Z)
-	if flat < 1e-4 then return end
-	return math.atan2(d.X, d.Z), math.atan2(d.Y, flat), true
-end
-
 table.insert(D.cons, RunService.RenderStepped:Connect(function(dt)
 	if D.ghost and D.on and D.lock and D.org then
 		local gp = toWorld(D.ghost.pos)
@@ -840,10 +1040,19 @@ table.insert(D.cons, RunService.RenderStepped:Connect(function(dt)
 	local y, p = look()
 	dt = math.min(dt, 0.05)
 	local mx, my
-	local speed = D.lock and opts.aim or opts.look
-	local t, top = (D.lock and 0.1 or 0.25) / speed, (D.lock and 7 or 4) * speed
+	local active = D.lock or D.peek
+	local speed = active and opts.aim or opts.look
+	local t, top
+	if D.peek then
+		t, top = (opts.pro and 0.09 or 0.1) / speed, (opts.pro and 8 or 7) * speed
+	elseif D.lock then
+		if opts.pro and opts.track then t, top = 0.075 / speed, 10 * speed
+		else t, top = 0.1 / speed, 7 * speed end
+	else
+		t, top = 0.25 / speed, 4 * speed
+	end
 	local ty, tp, live
-	if D.lock and opts.track then ty, tp, live = trackAim() end
+	if active and opts.track then ty, tp, live = trackAim() end
 	if not ty then ty, tp, live = D.turn.yaw, D.turn.pit, false end
 	if live then
 		local err, tt = math.rad(opts.err) * 4, os.clock() * 0.9
@@ -872,7 +1081,8 @@ function D.start()
 	if D.on or D.dead then return end
 	D.on, D.born = true, os.clock()
 	state.tid, state.bail, state.rgun = nil, nil, nil
-	D.aim, D.aimId = nil, nil
+	state.dodgeDir, state.dodgeNext, state.dodgeFlip, state.hurtPending = 0, 0, -9, false
+	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
 end
@@ -998,7 +1208,7 @@ local iSpeed = live:AddInfo({Icon = "zap", Title = "Thinking speed", Text = "-"}
 
 local run = Play:AddGroupbox({Name = "This session", Side = "Right"})
 local stats = run:AddLabel("Nothing yet. Turn the AI on in a match.", true)
-run:AddButton({Text = "Clear numbers", Func = function() S.stats, S.played = {steps = 0, shots = 0, hits = 0, kills = 0}, 0 say("Numbers cleared") end})
+run:AddButton({Text = "Clear numbers", Func = function() S.stats, S.played = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0}, 0 say("Numbers cleared") end})
 
 -- Skill -------------------------------------------------------------------------------------------------------------------
 local LEVELS = {["Full strength"] = {100, 0, 0}, ["Medium"] = {70, 250, 4}, ["Easy"] = {40, 500, 9}}
@@ -1027,9 +1237,16 @@ rel:AddLabel("Only when nobody is near or in view. An empty gun is always reload
 local DEFAULTS = {Aim = 100, React = 0, Miss = 0, Random = 60, Look = 100, Reload = 50}
 rel:AddButton({Text = "Put everything back to normal", Func = function()
     for k, v in DEFAULTS do Options[k]:SetValue(v) end
-    for _, k in {"Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart"} do Toggles[k]:SetValue(true) end
+    for _, k in {"Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart", "Pro", "Lead", "Dodge", "Hop", "Gate", "Peek"} do Toggles[k]:SetValue(true) end
     Options.Level:SetValue("Full strength") say("Back to how it was trained")
 end})
+local pro = Skill:AddGroupbox({Name = "Pro counters", Side = "Right"})
+pro:AddToggle("Pro", {Text = "Pro movement counters", Default = start("Pro", true), Tooltip = "Master switch for lead, dodge, slide-hop, peek hold and the fire gate."})
+pro:AddToggle("Lead", {Text = "Lead moving targets", Default = start("Lead", true), Tooltip = "Aims ahead of their speed and jump arc, and backs off the lead right after a strafe reversal."})
+pro:AddToggle("Dodge", {Text = "Dodge strafe", Default = start("Dodge", true), Tooltip = "Strafe left and right while someone is in view, flip when hit, and avoid side walls."})
+pro:AddToggle("Hop", {Text = "Slide-hop", Default = start("Hop", true), Tooltip = "Jump out of a slide to keep its speed and break their aim."})
+pro:AddToggle("Gate", {Text = "Fire only on target", Default = start("Gate", true), Tooltip = "Hold fire until the crosshair is inside the hit cone. Melee waits until in reach."})
+pro:AddToggle("Peek", {Text = "Hold peeks", Default = start("Peek", true), Tooltip = "Keep tracking a just-hidden target briefly so the next peek locks straight back on."})
 
 -- Maps --------------------------------------------------------------------------------------------------------------------
 local files = {}
@@ -1053,18 +1270,19 @@ rules:AddInfo({Icon = "shield", Title = "Bans", Text = "Automating RIVALS can ge
 rules:AddInfo({Icon = "code", Title = "Open source", Text = "By Nightline Research, Apache License 2.0. Keep the NOTICE file if you share it."})
 
 -- Wiring ------------------------------------------------------------------------------------------------------------------
-local KEEP = {"PlayKey", "Weapons", "Level", "Aim", "React", "Miss", "Random", "Look", "Reload", "HideMenu", "Target", "Corner", "Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart"}
+local KEEP = {"PlayKey", "Weapons", "Level", "Aim", "React", "Miss", "Random", "Look", "Reload", "HideMenu", "Target", "Corner", "Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart", "Pro", "Lead", "Dodge", "Hop", "Gate", "Peek"}
 local ready, dirty, setting = false, false, false
 local function apply()
     O.aim, O.react, O.err = Options.Aim.Value / 100, Options.React.Value / 1000, Options.Miss.Value
     O.look, O.reload, S.heat = Options.Look.Value / 100, Options.Reload.Value / 100, Options.Random.Value / 100
     O.zoom, O.jump, O.slide, O.swap = Toggles.Zoom.Value, Toggles.Jump.Value, Toggles.Slide.Value, Toggles.Swap.Value
     O.track, O.head, O.smart = Toggles.Track.Value, Toggles.Head.Value, Toggles.Smart.Value
+    O.pro, O.lead, O.dodge, O.hop, O.gate, O.peek = Toggles.Pro.Value, Toggles.Lead.Value, Toggles.Dodge.Value, Toggles.Hop.Value, Toggles.Gate.Value, Toggles.Peek.Value
     O.target, O.text, S.gunsonly = Toggles.Target.Value, Toggles.Corner.Value, Options.Weapons.Value == "Guns only"
     dirty = ready
 end
 for _, k in {"Look", "Random", "Reload", "Weapons", "PlayKey"} do Options[k]:OnChanged(apply) end
-for _, k in {"HideMenu", "Target", "Corner", "Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart"} do Toggles[k]:OnChanged(apply) end
+for _, k in {"HideMenu", "Target", "Corner", "Zoom", "Jump", "Slide", "Swap", "Track", "Head", "Smart", "Pro", "Lead", "Dodge", "Hop", "Gate", "Peek"} do Toggles[k]:OnChanged(apply) end
 Options.Level:OnChanged(function(v)
     local l = LEVELS[v]
     if l and not setting then setting = true Options.Aim:SetValue(l[1]) Options.React:SetValue(l[2]) Options.Miss:SetValue(l[3]) setting = false end
@@ -1114,7 +1332,8 @@ local conn = Run.Heartbeat:Connect(function()
         iMove:SetText(doing(A))
         iSpeed:SetText(("%.1f ms for each decision, 15 a second"):format(S.ms or 0))
         local s = S.stats
-        stats:SetText(("Played %d s, %d decisions\nReloads: %d   Gun swaps: %d%s"):format(S.played or 0, s.steps, s.reloads or 0, s.swaps or 0,
+        stats:SetText(("Played %d s, %d decisions\nReloads: %d   Gun swaps: %d\nPro: %d reversals, %d dodges, %d hops, %d gated%s"):format(S.played or 0, s.steps, s.reloads or 0, s.swaps or 0,
+            s.reversals or 0, s.dodges or 0, s.hops or 0, s.gated or 0,
             s.shots > 0 and ("\nPractice target: %d of %d shots hit, %d down"):format(s.hits, s.shots, s.kills) or ""))
     end
     iMap:SetText(S.map and S.map.h.name .. ", ready" or S.model and S.model.Name .. ", no copy yet" or "Not in a match")
