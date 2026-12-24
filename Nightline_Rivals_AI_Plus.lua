@@ -11,9 +11,9 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "ad6a15de", size = 40978, parts = {40978}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "39176772", size = 42011, parts = {42011}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "448c7890", size = 8241, parts = {8241}, keep = false},
-    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "a22e8b49", size = 15127, parts = {15127}, keep = false},
+    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "5712866c", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
@@ -445,17 +445,19 @@ local function updateTrack(id, wp, raw, eye, now, gnd)
 	return tr
 end
 
+local function aimFeet(a)
+	if a.ghost then
+		return D.ghost and toWorld(D.ghost.pos)
+	end
+	local part = a.part
+	if part and part.Parent then return part.Position - Vector3.new(0, 3, 0) end
+end
+
 -- World point to aim at for a target. Pro mode leads velocity/fall, shifts to the
 -- body on erratic strafers or long/air shots, and falls back to the raw hitbox
 -- when the lead point is behind a wall. `hold` is the peek pre-aim path.
 local function chooseAim(a, eyeP)
-	local wp
-	if a.ghost then
-		wp = D.ghost and toWorld(D.ghost.pos)
-	else
-		local part = a.part
-		if part and part.Parent then wp = part.Position - Vector3.new(0, 3, 0) end
-	end
+	local wp = aimFeet(a)
 	if not wp then return end
 	local tr = D.trk[a.id or "target"]
 	local now = os.clock()
@@ -497,7 +499,18 @@ local function chooseAim(a, eyeP)
 	end
 	local at, rad, hd = pick(2.0, PRO.bodyRad, false)
 	if at then return at, rad, hd end
-	if not wantHead and opts.head then return pick(4.75, PRO.headRad, true) end
+	if not wantHead and opts.head then
+		at, rad, hd = pick(4.75, PRO.headRad, true)
+		if at then return at, rad, hd end
+	end
+	-- partial cover can clip the 4.75/2.0 sample while the visibility probe slice is open
+	if wantHead then
+		at, rad, hd = pick(4.7, PRO.headRad, true)
+		if at then return at, rad, hd end
+	end
+	at, rad, hd = pick(2.5, PRO.bodyRad, false)
+	if at then return at, rad, hd end
+	if not wantHead and opts.head then return pick(4.7, PRO.headRad, true) end
 end
 
 local function trackAim()
@@ -736,13 +749,17 @@ local function decide()
 	-- a player behind a wall can line up better than the one we can see
 	local lock, near, hidden, raised = false, 9, 9, false
 	local aimDir = Vector3.new(math.sin(aimYaw) * math.cos(aimPitch), math.sin(aimPitch), math.cos(aimYaw) * math.cos(aimPitch))
+	-- the brain action is quantized; the hidden-near guard must read the real camera line
+	local camDir = cam.CFrame.LookVector
 	local best, bestAngle, prev, prevAngle = nil, math.huge, nil, math.huge
 	for _, e in foes do
 		if e.alive then
-			local angle = math.acos(math.clamp((e.wp + Vector3.new(0, 3, 0) - eye).Unit:Dot(aimDir), -1, 1))
+			local toBody = (e.wp + Vector3.new(0, 3, 0) - eye).Unit
+			local angle = math.acos(math.clamp(toBody:Dot(aimDir), -1, 1))
+			local camAng = math.acos(math.clamp(toBody:Dot(camDir), -1, 1))
 			if e.vis then
 				lock = true
-				if angle < near then near = angle end
+				if camAng < near then near = camAng end
 				local score = angle
 				if opts.pro then
 					local toUs = pos - e.pos
@@ -756,7 +773,7 @@ local function decide()
 				end
 				if score < bestAngle then best, bestAngle = e, score end
 			else
-				hidden = math.min(hidden, angle)
+				if camAng < hidden then hidden = camAng end
 			end
 			if state.tid ~= nil and e.id == state.tid then prev, prevAngle = e, angle end
 		end
@@ -909,31 +926,41 @@ local function decide()
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
 	hold("M2", ads)
 	state.ads = math.clamp(state.ads + (ads and DT / 0.2 * weapon.aim_speed or -DT / 0.12), 0, 1)
-	-- pro fire gate: only press M1 once the crosshair is inside the target hit cone
-	local wantFire = lock and act.fire == 1 and not raised
+	-- pro fires on its own while locked; the gate decides when the shot is on target
+	local wantFire = lock and not raised and (opts.pro or act.fire == 1)
 	local gateOk = true
 	if wantFire and opts.pro and opts.gate then
 		gateOk = false
 		local eyeP = cam.CFrame.Position
+		local lookV = cam.CFrame.LookVector
+		local function inCone(at, rad)
+			local d = at - eyeP
+			local dist = d.Magnitude
+			if dist <= 1e-3 then return false end
+			local adsMul = state.ads > 0.9 and (weapon.aim_spread or 1) or 1
+			local lowMul = state.low > 0 and 0.75 or 1
+			local spread = math.max(0, (weapon.spread or 0) * math.min(adsMul, lowMul))
+			local arc = math.atan(rad / dist) + math.rad(spread) + PRO.gatePad
+			local ang = math.acos(math.clamp(lookV:Dot(d / dist), -1, 1))
+			return ang <= arc and (weapon.melee <= 0 or dist <= PRO.meleeReach)
+		end
 		local at, rad
 		if D.aim then at, rad = chooseAim(D.aim, eyeP) end
 		if at then
-			local d = at - eyeP
-			local dist = d.Magnitude
-			if dist > 1e-3 then
-				local adsMul = state.ads > 0.9 and (weapon.aim_spread or 1) or 1
-				local lowMul = state.low > 0 and 0.75 or 1
-				local spread = math.max(0, (weapon.spread or 0) * math.min(adsMul, lowMul))
-				local arc = math.atan(rad / dist) + math.rad(spread) + PRO.gatePad
-				local ang = math.acos(math.clamp(cam.CFrame.LookVector:Dot(d / dist), -1, 1))
-				gateOk = ang <= arc and (weapon.melee <= 0 or dist <= PRO.meleeReach)
+			gateOk = inCone(at, rad)
+		elseif D.aim then
+			-- camera eye can sit off the visibility eye; test the raw head and body hitboxes
+			local wp = aimFeet(D.aim)
+			if wp then
+				gateOk = inCone(wp + Vector3.new(0, 4.75, 0), PRO.headRad)
+					or inCone(wp + Vector3.new(0, 2.0, 0), PRO.bodyRad)
 			end
 		end
 		if not gateOk then D.stats.gated = (D.stats.gated or 0) + 1 end
 	end
 	local fire = wantFire and gateOk
 	hold("M1", fire)
-	if weapon.melee > 0 and lock and act.fire == 1 and state.cd <= 0 and state.eq <= 0 and gateOk then
+	if weapon.melee > 0 and wantFire and state.cd <= 0 and state.eq <= 0 and gateOk then
 		state.cd = weapon.cooldown
 		if D.ghost then hitGhost(g.name) end
 	end
@@ -1248,11 +1275,11 @@ rel:AddButton({Text = "Put everything back to normal", Func = function()
     Options.Level:SetValue("Full strength") say("Back to how it was trained")
 end})
 local pro = Skill:AddGroupbox({Name = "Pro counters", Side = "Right"})
-pro:AddToggle("Pro", {Text = "Pro movement counters", Default = start("Pro", true), Tooltip = "Master switch for lead, dodge, slide-hop, peek hold and the fire gate."})
+pro:AddToggle("Pro", {Text = "Pro movement counters", Default = start("Pro", true), Tooltip = "Master switch for firing while locked, lead, dodge, slide-hop, peek hold and the fire gate."})
 pro:AddToggle("Lead", {Text = "Lead moving targets", Default = start("Lead", true), Tooltip = "Aims ahead of their speed and jump arc, and backs off the lead right after a strafe reversal."})
 pro:AddToggle("Dodge", {Text = "Dodge strafe", Default = start("Dodge", true), Tooltip = "Strafe left and right while someone is in view, flipping every 0.3 to 0.7 seconds, when hit, or before a wall."})
 pro:AddToggle("Hop", {Text = "Slide-hop", Default = start("Hop", true), Tooltip = "Jump out of a slide to keep its speed and break their aim."})
-pro:AddToggle("Gate", {Text = "Fire only on target", Default = start("Gate", true), Tooltip = "Hold fire until the crosshair is inside the hit cone. Melee waits until in reach."})
+pro:AddToggle("Gate", {Text = "Fire only on target", Default = start("Gate", true), Tooltip = "Pro fires on its own while locked; hold fire until the crosshair is inside the hit cone. Melee waits until in reach."})
 pro:AddToggle("Peek", {Text = "Hold peeks", Default = start("Peek", true), Tooltip = "Keep tracking a just-hidden target briefly for the next peek, and alternate standing and crouched peeks."})
 
 -- Maps --------------------------------------------------------------------------------------------------------------------
