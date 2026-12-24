@@ -521,10 +521,27 @@ local Pro = {
 	Bundle = nil, Perception = nil, Model = nil, Active = false, Error = nil,
 	FireControl = nil, AimDirection = nil, AimFor = nil, Hazards = nil,
 	TargetId = nil, LastTarget = nil, LastPrefire = false,
+	MapTracker = nil, Map = nil, MapName = nil, MapPhase = nil, MapBinding = nil,
+	MapProfile = nil, MapProfileSource = nil, MapDerivedProfile = nil,
+	MapMetrics = nil, MapError = nil,
 }
 D.pro = Pro
 
+local function proMapDrop()
+	if Pro.MapTracker ~= nil then
+		pcall(function() Pro.MapTracker:Destroy() end)
+	end
+	Pro.MapTracker, Pro.Map, Pro.MapName, Pro.MapPhase = nil, nil, nil, nil
+	Pro.MapBinding = nil
+	Pro.MapProfile, Pro.MapProfileSource, Pro.MapDerivedProfile = nil, nil, nil
+	Pro.MapMetrics, Pro.MapError = nil, nil
+	if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
+		Pro.Perception.Options.MapProfile = nil
+	end
+end
+
 local function proDrop()
+	proMapDrop()
 	if Pro.Perception ~= nil then
 		pcall(function() Pro.Perception:Destroy() end)
 	end
@@ -537,6 +554,52 @@ local function proReset()
 	Pro.Bundle = nil
 	Pro.FireControl, Pro.AimDirection, Pro.AimFor, Pro.Hazards = nil, nil, nil, nil
 	Pro.TargetId, Pro.LastTarget, Pro.LastPrefire = nil, nil, false
+end
+
+-- Map memory: the tracker reads the live map model, loads the matching nav
+-- .bin, binds the graph to Primary.CFrame and hands Perception a tactical
+-- profile (config profile when one exists, graph-derived otherwise).
+local function proMapStep(bundle)
+	local memory = bundle ~= nil and bundle.MapMemory or nil
+	if type(memory) ~= "table" or type(memory.CreateTracker) ~= "function" then
+		if Pro.MapTracker ~= nil then
+			pcall(function() Pro.MapTracker:Destroy() end)
+		end
+		Pro.MapTracker, Pro.Map, Pro.MapName, Pro.MapPhase = nil, nil, nil, nil
+		Pro.MapBinding = nil
+		Pro.MapProfile, Pro.MapProfileSource, Pro.MapDerivedProfile = nil, nil, nil
+		Pro.MapMetrics, Pro.MapError = nil, nil
+		if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
+			Pro.Perception.Options.MapProfile = nil
+		end
+		return
+	end
+	if Pro.MapTracker == nil then
+		local ok, tracker = pcall(memory.CreateTracker, { RefreshInterval = 1.0 })
+		if not ok or type(tracker) ~= "table" then
+			Pro.MapError = tostring(tracker)
+			return
+		end
+		Pro.MapTracker = tracker
+	end
+	local tracker = Pro.MapTracker
+	local ok, err = pcall(function() tracker.Refresh() end)
+	Pro.Map = tracker.Map
+	Pro.MapName = tracker.MapName
+	Pro.MapPhase = tracker.Phase
+	Pro.MapBinding = tracker.Binding
+	Pro.MapProfile = tracker.Profile
+	Pro.MapProfileSource = tracker.ProfileSource
+	Pro.MapDerivedProfile = tracker.DerivedProfile
+	Pro.MapMetrics = tracker.Metrics
+	if ok then
+		Pro.MapError = tracker.Error
+	else
+		Pro.MapError = tostring(err)
+	end
+	if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
+		Pro.Perception.Options.MapProfile = tracker.Profile
+	end
 end
 
 local function proEnsure(bundle)
@@ -565,7 +628,7 @@ local function proStep(now, target)
 	Pro.Active, Pro.Error = false, nil
 	Pro.FireControl, Pro.AimDirection, Pro.AimFor, Pro.Hazards = nil, nil, nil, nil
 	if not opts.pro then
-		if Pro.Perception ~= nil then proDrop() end
+		if Pro.Perception ~= nil or Pro.MapTracker ~= nil then proDrop() end
 		Pro.TargetId = nil
 		return
 	end
@@ -579,6 +642,7 @@ local function proStep(now, target)
 		return
 	end
 	local ctrl = proEnsure(bundle)
+	proMapStep(bundle)
 	if ctrl == nil then
 		Pro.TargetId = nil
 		return
@@ -3653,6 +3717,7 @@ local PRO_FILES = {
     {name = "AI_MathAndPhysics", deps = {"AI_Config"}},
     {name = "AI_Perception", deps = {"AI_Config", "AI_MathAndPhysics"}},
     {name = "AI_ParkourEngine", deps = {"AI_Config", "AI_MathAndPhysics"}},
+    {name = "AI_MapMemory", deps = {"AI_Config"}, optional = true},
 }
 local function proBase()
     local override = getgenv().RivalsProAIBase
@@ -3677,29 +3742,56 @@ local function getRaw(url)
 end
 local function proLoad()
     local base = proBase()
-    local sources = {}
+    local sources, optionalErrors = {}, {}
     for _, entry in ipairs(PRO_FILES) do
         local src = getRaw(base .. entry.name .. ".lua")
-        if not src then return nil, "download " .. entry.name .. ".lua" end
-        sources[entry.name] = src
+        if src then
+            sources[entry.name] = src
+        elseif entry.optional then
+            optionalErrors[entry.name] = "download " .. entry.name .. ".lua"
+        else
+            return nil, "download " .. entry.name .. ".lua"
+        end
     end
     local mods = {}
     for _, entry in ipairs(PRO_FILES) do
-        local deps = {}
-        for _, dep in ipairs(entry.deps) do
-            if not mods[dep] then return nil, "missing dependency " .. dep end
-            deps[dep] = mods[dep]
+        local src = sources[entry.name]
+        if src ~= nil then
+            local deps, modErr, depsOk = {}, nil, true
+            for _, dep in ipairs(entry.deps) do
+                if not mods[dep] then depsOk, modErr = false, "missing dependency " .. dep break end
+                deps[dep] = mods[dep]
+            end
+            local mod = nil
+            if depsOk then
+                local body = src:gsub("require%s*%(%s*script%.Parent%.([%w_]+)%s*%)", function(dep)
+                    return "__deps." .. dep
+                end)
+                local chunk, compileErr = loadstring("return function(__deps)\n" .. body .. "\nend", "=RivalsProAI_" .. entry.name)
+                if not chunk then
+                    modErr = tostring(compileErr)
+                else
+                    local ok, factory = pcall(chunk)
+                    if not ok then
+                        modErr = tostring(factory)
+                    else
+                        local ok2, built = pcall(factory, deps)
+                        if ok2 and type(built) == "table" then
+                            mod = built
+                        else
+                            modErr = tostring(built)
+                        end
+                    end
+                end
+            end
+            if mod ~= nil then
+                mods[entry.name] = mod
+            elseif entry.optional then
+                optionalErrors[entry.name] = entry.name .. ": " .. tostring(modErr)
+            else
+                return nil, entry.name .. ": " .. tostring(modErr)
+            end
         end
-        local body = sources[entry.name]:gsub("require%s*%(%s*script%.Parent%.([%w_]+)%s*%)", function(dep)
-            return "__deps." .. dep
-        end)
-        local chunk, compileErr = loadstring("return function(__deps)\n" .. body .. "\nend", "=RivalsProAI_" .. entry.name)
-        if not chunk then return nil, entry.name .. ": " .. tostring(compileErr) end
-        local ok, factory = pcall(chunk)
-        if not ok then return nil, entry.name .. ": " .. tostring(factory) end
-        local ok2, mod = pcall(factory, deps)
-        if not ok2 or type(mod) ~= "table" then return nil, entry.name .. ": " .. tostring(mod) end
-        mods[entry.name] = mod
     end
     return {
         Version = "hub-bridge-1",
@@ -3707,7 +3799,9 @@ local function proLoad()
         MathAndPhysics = mods.AI_MathAndPhysics,
         Perception = mods.AI_Perception,
         ParkourEngine = mods.AI_ParkourEngine,
+        MapMemory = mods.AI_MapMemory,
         Modules = mods,
+        OptionalErrors = optionalErrors,
         Base = base,
         LoadedAt = os.clock(),
     }
