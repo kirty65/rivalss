@@ -11,9 +11,9 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "1852f867", size = 40472, parts = {40472}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "ad6a15de", size = 40978, parts = {40978}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "448c7890", size = 8241, parts = {8241}, keep = false},
-    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "7acb0f06", size = 15080, parts = {15080}, keep = false},
+    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "a22e8b49", size = 15127, parts = {15127}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "5712866c", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
@@ -146,7 +146,8 @@ local PRO = {
 	revAim = 0.30, erraticWindow = 0.75, airDist = 28, bodyDist = 70,
 	threatDot = 0.94, threatBonus = 0.05, lowHp = 60, lowBonus = 0.03, stickyBonus = 0.07,
 	peekKeep = 0.45, peekDist = 90,
-	dodgeBase = 0.34, dodgeJit = 0.14, dodgeMin = 0.26, dodgeMax = 0.55, dodgeDist = 68, dodgeWall = 0.15,
+	-- dodge cadence: guides put pro strafe flips around every 0.3-0.7 s
+	dodgeBase = 0.49, dodgeJit = 0.19, dodgeMin = 0.30, dodgeMax = 0.68, dodgeDist = 68, dodgeWall = 0.15,
 	hurtWithin = 0.12, minFlip = 0.16,
 	hopMin = 0.35, hopMax = 0.88, hopSpeed = 5,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
@@ -345,6 +346,7 @@ local state = {
 	eq = 0, rel = 0, cd = 0, slide = 0, slcd = 0, ads = 0, rl = false,
 	pdx = {0, 0}, sn = 9, ky = 0, kp = 0, lv = Vector3.zero, mk = 0, sy = 0,
 	tid = nil, bail = nil, dodgeDir = 0, dodgeNext = 0, dodgeFlip = -9, hurtPending = false,
+	peekLow = true, wasPeek = false,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -887,19 +889,23 @@ local function decide()
 	local slideHop = opts.pro and opts.hop and act.jump ~= 1 and state.slide >= PRO.hopMin and state.slide <= PRO.hopMax
 		and self.gnd and act.move > 0 and hspeed > PRO.hopSpeed
 	if slideHop then D.stats.hops = (D.stats.hops or 0) + 1 end
+	-- pro peek height: alternate standing and crouched holds so a repeat peek is not at the same height
+	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
+	state.wasPeek = D.peek and true or false
+	local peekCrouch = opts.pro and opts.peek and D.peek and state.peekLow and state.slide <= 0 and not canSlide
 	hold("Space", act.jump == 1 or smartJump or slideHop)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
 	elseif slideHop then
 		hold("C", false)
-	elseif act.low == 2 then
+	elseif act.low == 2 or peekCrouch then
 		hold("C", true)
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
 	if act.jump == 1 or smartJump or slideHop then state.slide = 0 end
-	state.low = (act.low == 2 or state.slide > 0) and 1 or 0
+	state.low = (act.low == 2 or state.slide > 0 or peekCrouch) and 1 or 0
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
 	hold("M2", ads)
 	state.ads = math.clamp(state.ads + (ads and DT / 0.2 * weapon.aim_speed or -DT / 0.12), 0, 1)
@@ -1082,6 +1088,7 @@ function D.start()
 	D.on, D.born = true, os.clock()
 	state.tid, state.bail, state.rgun = nil, nil, nil
 	state.dodgeDir, state.dodgeNext, state.dodgeFlip, state.hurtPending = 0, 0, -9, false
+	state.peekLow, state.wasPeek = true, false
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
@@ -1243,10 +1250,10 @@ end})
 local pro = Skill:AddGroupbox({Name = "Pro counters", Side = "Right"})
 pro:AddToggle("Pro", {Text = "Pro movement counters", Default = start("Pro", true), Tooltip = "Master switch for lead, dodge, slide-hop, peek hold and the fire gate."})
 pro:AddToggle("Lead", {Text = "Lead moving targets", Default = start("Lead", true), Tooltip = "Aims ahead of their speed and jump arc, and backs off the lead right after a strafe reversal."})
-pro:AddToggle("Dodge", {Text = "Dodge strafe", Default = start("Dodge", true), Tooltip = "Strafe left and right while someone is in view, flip when hit, and avoid side walls."})
+pro:AddToggle("Dodge", {Text = "Dodge strafe", Default = start("Dodge", true), Tooltip = "Strafe left and right while someone is in view, flipping every 0.3 to 0.7 seconds, when hit, or before a wall."})
 pro:AddToggle("Hop", {Text = "Slide-hop", Default = start("Hop", true), Tooltip = "Jump out of a slide to keep its speed and break their aim."})
 pro:AddToggle("Gate", {Text = "Fire only on target", Default = start("Gate", true), Tooltip = "Hold fire until the crosshair is inside the hit cone. Melee waits until in reach."})
-pro:AddToggle("Peek", {Text = "Hold peeks", Default = start("Peek", true), Tooltip = "Keep tracking a just-hidden target briefly so the next peek locks straight back on."})
+pro:AddToggle("Peek", {Text = "Hold peeks", Default = start("Peek", true), Tooltip = "Keep tracking a just-hidden target briefly for the next peek, and alternate standing and crouched peeks."})
 
 -- Maps --------------------------------------------------------------------------------------------------------------------
 local files = {}
