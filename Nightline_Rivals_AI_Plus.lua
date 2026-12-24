@@ -1,16 +1,14 @@
 -- RIVALS AI by Nightline Research (etherealhub.cc/research/rivals-ai). Apache License 2.0, keep the NOTICE file.
 -- Plus copy: own GUI (rivals_gui.lua, embedded below), modified rivals_ai.lua and rivals_menu.lua; no external UI library, no analytics.
 -- This one file gets the menu, brain and map. Press F4 in a match.
--- Assets: getgenv().RivalsAIBase overrides the mirror URL (trailing slash optional); getgenv().RivalsAIOwnOnly = true skips the original host.
+-- Assets: own host only, no fallback. getgenv().RivalsAIBase overrides the mirror URL (trailing slash optional).
 local MIRROR = "https://raw.githubusercontent.com/kirty65/rivalss/main/assets/"
-local ORIGIN = "https://etherealhub.cc/research/rivals-ai/run/"
 local function normBase(u)
     u = tostring(u or "")
     if u ~= "" and u:sub(-1) ~= "/" then u = u .. "/" end
     return u
 end
-local BASES = { normBase(getgenv().RivalsAIBase or MIRROR) }
-if not getgenv().RivalsAIOwnOnly then BASES[#BASES + 1] = ORIGIN end
+local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
     ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "7111383b", size = 25946, parts = {25946}, keep = false},
@@ -59,20 +57,17 @@ local canSave = pcall(function()
     for _, d in ipairs({"Nightline", "Nightline/rivals", "Nightline/rivals/live", "Nightline/rivals/ai"}) do if not isfolder(d) then makefolder(d) end end
 end)
 
--- one web file, tried on every base in order. Some executors change raw data in game:HttpGet, so the size is checked and request is the second try
+-- one web file from the mirror. Some executors change raw data in game:HttpGet, so the size is checked and request is the second try
 local function get(path, size)
     local web = request or http_request or (syn and syn.request)
+    if BASE == "" then return nil end
+    local url = BASE .. path
     for try = 1, 3 do
-        for _, base in ipairs(BASES) do
-            if base ~= "" then
-                local url = base .. path
-                local ok, d = pcall(function() return game:HttpGet(url) end)
-                if ok and type(d) == "string" and #d == size then return d end
-                if web then
-                    local ok2, r = pcall(web, {Url = url, Method = "GET"})
-                    if ok2 and type(r) == "table" and type(r.Body) == "string" and #r.Body == size then return r.Body end
-                end
-            end
+        local ok, d = pcall(function() return game:HttpGet(url) end)
+        if ok and type(d) == "string" and #d == size then return d end
+        if web then
+            local ok2, r = pcall(web, {Url = url, Method = "GET"})
+            if ok2 and type(r) == "table" and type(r.Body) == "string" and #r.Body == size then return r.Body end
         end
         task.wait(try)
     end
