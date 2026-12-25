@@ -105,13 +105,66 @@ local function target(me, foes)
     end
     return tg
 end
+-- adjacent hops from a, cached per map: a first-hop entry pointing at k itself means a-k is an edge
+local function neighbors(M, a)
+    M.nb = M.nb or {}
+    local nb = M.nb[a]
+    if nb then return nb end
+    nb = {}
+    for k = 0, M.n - 1 do
+        if k ~= a and nxt(M, a, k) == k and dist(M, a, k) < 900 then nb[#nb + 1] = k end
+    end
+    M.nb[a] = nb
+    return nb
+end
+-- near-optimal first hops toward b: every neighbor that still reaches b without walking back through a
+local function hopPool(M, a, b, d)
+    local pool = {}
+    local best = math.huge
+    for _, k in ipairs(neighbors(M, a)) do
+        local c
+        if k == b then
+            c = dist(M, a, k)
+        elseif not lost(M, k, b) and nxt(M, k, b) ~= a then
+            c = dist(M, a, k) + dist(M, k, b)
+        end
+        if c then
+            pool[#pool + 1] = {k = k, c = c}
+            if c < best then best = c end
+        end
+    end
+    if #pool == 0 then return pool end
+    local base = min(d, best)
+    local slack = max(2, min(6, base * .10))
+    local near = {}
+    for _, v in ipairs(pool) do
+        if v.c <= base + slack + 1e-6 then near[#near + 1] = v end
+    end
+    return near
+end
+-- choose a first hop, holding it briefly so the body does not zig-zag between equal routes every tick
+local function firstHop(M, a, b, d)
+    local pool = hopPool(M, a, b, d)
+    if #pool == 0 then return nxt(M, a, b) end
+    local now = os.clock()
+    local rt = M.rt
+    if rt and rt.a == a and now < rt.till then
+        for _, v in ipairs(pool) do
+            if v.k == rt.hop then return rt.hop end
+        end
+    end
+    local pick = pool[math.floor(math.random() * #pool) + 1] or pool[1]
+    M.rt = {a = a, hop = pick.k, till = now + 0.5}
+    return pick.k
+end
 -- where a person would look while nobody is in view: a bit ahead along the way towards the enemy
 function B.ahead(M, me, foes)
     local tg = target(me, foes) local a, b = node(M, me.pos), node(M, tg)
     if a < 0 or b < 0 then return tg end
     if lost(M, a, b) then b = detour(M, a, b) or b end
     if lost(M, a, b) or dist(M, a, b) < 24 then return tg end
-    for _ = 1, 4 do a = nxt(M, a, b) end
+    a = firstHop(M, a, b, dist(M, a, b))
+    for _ = 1, 3 do a = nxt(M, a, b) end
     return npos(M, a)
 end
 function B.route(M, me, foes)
@@ -120,7 +173,9 @@ function B.route(M, me, foes)
     if a < 0 or b < 0 then return tg, tg, (tg - me.pos).Magnitude end
     if lost(M, a, b) then b = detour(M, a, b) end
     if not b or lost(M, a, b) then return tg, tg, (tg - me.pos).Magnitude end
-    local x = nxt(M, a, b) local y = nxt(M, x, b) local d = dist(M, a, b)
+    local d = dist(M, a, b)
+    local x = firstHop(M, a, b, d)
+    local y = nxt(M, x, b)
     return d < 12 and tg or npos(M, y), npos(M, x), min(d, 900)
 end
 -- inputs ---------------------------------------------------------------------------------------------------------------
