@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "e60a7d41", size = 54227, parts = {54227}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "3d18e01c", size = 54335, parts = {54335}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -157,7 +157,7 @@ local PRO = {
 	parkourSpeed = 12, wallHopDist = 0.14, sideWallDist = 0.06, wallHopUp = 1.2, parkourGap = 0.9,
 	gapHopDist = 12, gapNear = 14, dropEdge = 2.5,
 	-- spacing: hold a working range instead of walking into their face or a blade
-	spaceGun = 18, spaceGunHard = 12, spaceBlade = 26, spaceBladeHard = 18, spaceWall = 0.22, spaceReload = 30, spaceReloadHard = 26, spaceLowHp = 24,
+	spaceGun = 18, spaceGunHard = 12, spaceBlade = 26, spaceBladeHard = 18, spaceWall = 0.22, spaceReload = 30, spaceReloadHard = 26, spaceLowHp = 24, spaceLowHard = 20,
 	-- jump discipline: one jump at a time, no hopping inside a visible gunfight
 	jumpGap = 0.5, jumpCombatDist = 26, hurtHopNear = 18,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
@@ -957,7 +957,9 @@ local function decide()
 	-- pro spacing: with a gun out, stop walking in and backpedal off a blade; the strafe carries the dodge
 	if opts.pro and weapon.melee == 0 and fw > 0 then
 		local blockedBack = math.min(self.lidar[26] or 1, self.lidar[27] or 1) < PRO.spaceWall
-		local hardGun = state.rl and PRO.spaceReloadHard or PRO.spaceGunHard
+		local hardGun = PRO.spaceGunHard
+		if state.rl then hardGun = PRO.spaceReloadHard
+		elseif (state.hp or 100) <= PRO.lowHp then hardGun = PRO.spaceLowHard end
 		local hard = nearGun <= hardGun or nearBlade <= PRO.spaceBladeHard
 		if hard then
 			if blockedBack then fw = 0 else fw = -1 end
