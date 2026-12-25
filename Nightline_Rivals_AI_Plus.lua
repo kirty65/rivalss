@@ -174,7 +174,7 @@ end
 
 local function release()
 	for key, down in D.held do if down then hold(key, false) end end
-	D.turn, D.aim, D.aimId, D.peek, D.prefire, D.lock = nil, nil, nil, false, false, false
+	D.turn, D.aim, D.aimId, D.peek, D.lock = nil, nil, nil, false, false
 end
 
 local text = Drawing.new("Text")
@@ -513,172 +513,9 @@ local function chooseAim(a, eyeP)
 	if not wantHead and opts.head then return pick(4.7, PRO.headRad, true) end
 end
 
--- RivalsProAI live bridge -----------------------------------------------------
--- The modules are loaded by the outer hub loader into getgenv().RivalsProAI.
--- Perception runs off the camera eye against the current enemy Character;
--- its FireControl gates the trigger and its hazard scan overrides movement.
-local Pro = {
-	Bundle = nil, Perception = nil, Model = nil, Active = false, Error = nil,
-	FireControl = nil, AimDirection = nil, AimFor = nil, Hazards = nil,
-	TargetId = nil, LastTarget = nil, LastPrefire = false,
-	MapTracker = nil, Map = nil, MapName = nil, MapPhase = nil, MapBinding = nil,
-	MapProfile = nil, MapProfileSource = nil, MapDerivedProfile = nil,
-	MapMetrics = nil, MapError = nil,
-}
-D.pro = Pro
-
-local function proMapDrop()
-	if Pro.MapTracker ~= nil then
-		pcall(function() Pro.MapTracker:Destroy() end)
-	end
-	Pro.MapTracker, Pro.Map, Pro.MapName, Pro.MapPhase = nil, nil, nil, nil
-	Pro.MapBinding = nil
-	Pro.MapProfile, Pro.MapProfileSource, Pro.MapDerivedProfile = nil, nil, nil
-	Pro.MapMetrics, Pro.MapError = nil, nil
-	if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
-		Pro.Perception.Options.MapProfile = nil
-	end
-end
-
-local function proDrop()
-	proMapDrop()
-	if Pro.Perception ~= nil then
-		pcall(function() Pro.Perception:Destroy() end)
-	end
-	Pro.Perception, Pro.Model = nil, nil
-	Pro.Active = false
-end
-
-local function proReset()
-	proDrop()
-	Pro.Bundle = nil
-	Pro.FireControl, Pro.AimDirection, Pro.AimFor, Pro.Hazards = nil, nil, nil, nil
-	Pro.TargetId, Pro.LastTarget, Pro.LastPrefire = nil, nil, false
-end
-
--- Map memory: the tracker reads the live map model, loads the matching nav
--- .bin, binds the graph to Primary.CFrame and hands Perception a tactical
--- profile (config profile when one exists, graph-derived otherwise).
-local function proMapStep(bundle)
-	local memory = bundle ~= nil and bundle.MapMemory or nil
-	if type(memory) ~= "table" or type(memory.CreateTracker) ~= "function" then
-		if Pro.MapTracker ~= nil then
-			pcall(function() Pro.MapTracker:Destroy() end)
-		end
-		Pro.MapTracker, Pro.Map, Pro.MapName, Pro.MapPhase = nil, nil, nil, nil
-		Pro.MapBinding = nil
-		Pro.MapProfile, Pro.MapProfileSource, Pro.MapDerivedProfile = nil, nil, nil
-		Pro.MapMetrics, Pro.MapError = nil, nil
-		if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
-			Pro.Perception.Options.MapProfile = nil
-		end
-		return
-	end
-	if Pro.MapTracker == nil then
-		local ok, tracker = pcall(memory.CreateTracker, { RefreshInterval = 1.0 })
-		if not ok or type(tracker) ~= "table" then
-			Pro.MapError = tostring(tracker)
-			return
-		end
-		Pro.MapTracker = tracker
-	end
-	local tracker = Pro.MapTracker
-	local ok, err = pcall(function() tracker.Refresh() end)
-	Pro.Map = tracker.Map
-	Pro.MapName = tracker.MapName
-	Pro.MapPhase = tracker.Phase
-	Pro.MapBinding = tracker.Binding
-	Pro.MapProfile = tracker.Profile
-	Pro.MapProfileSource = tracker.ProfileSource
-	Pro.MapDerivedProfile = tracker.DerivedProfile
-	Pro.MapMetrics = tracker.Metrics
-	if ok then
-		Pro.MapError = tracker.Error
-	else
-		Pro.MapError = tostring(err)
-	end
-	if Pro.Perception ~= nil and Pro.Perception.Options ~= nil then
-		Pro.Perception.Options.MapProfile = tracker.Profile
-	end
-end
-
-local function proEnsure(bundle)
-	local model = me.Character
-	if model == nil or bundle == nil or bundle.Perception == nil then return nil end
-	if Pro.Perception ~= nil and Pro.Model == model then return Pro.Perception end
-	proDrop()
-	-- perception is manual here: the Nightline loop already ticks at 15 Hz and
-	-- its RenderStepped loop owns the actual mouse movement.
-	local ok, ctrl = pcall(bundle.Perception.Create, model, {
-		AutoStart = false,
-		EyeOrigin = function() return cam.CFrame.Position end,
-		MuzzleOrigin = function() return cam.CFrame.Position end,
-	})
-	if not ok or ctrl == nil then
-		Pro.Error = tostring(ctrl)
-		return nil
-	end
-	Pro.Perception, Pro.Model = ctrl, model
-	return ctrl
-end
-
--- target is a Nightline enemy entry. Practice ghosts have no Character, so
--- Perception is only pointed at real players.
-local function proStep(now, target)
-	Pro.Active, Pro.Error = false, nil
-	Pro.FireControl, Pro.AimDirection, Pro.AimFor, Pro.Hazards = nil, nil, nil, nil
-	if not opts.pro then
-		if Pro.Perception ~= nil or Pro.MapTracker ~= nil then proDrop() end
-		Pro.TargetId = nil
-		return
-	end
-	local bundle = getgenv().RivalsProAI
-	if bundle ~= Pro.Bundle then
-		proDrop()
-		Pro.Bundle = bundle
-	end
-	if bundle == nil then
-		Pro.TargetId = nil
-		return
-	end
-	local ctrl = proEnsure(bundle)
-	proMapStep(bundle)
-	if ctrl == nil then
-		Pro.TargetId = nil
-		return
-	end
-	local targetChar = target ~= nil and target.char or nil
-	local ok, err = pcall(function()
-		ctrl:SetTarget(targetChar)
-		ctrl:Update(DT, now)
-	end)
-	if not ok then
-		Pro.Error = tostring(err)
-		proDrop()
-		Pro.TargetId = nil
-		return
-	end
-	Pro.Active = true
-	Pro.Hazards = ctrl:GetThreatState()
-	Pro.TargetId = targetChar ~= nil and target.id or nil
-	if targetChar == nil then return end
-	local fire = ctrl:GetFireControl()
-	local aim = ctrl:GetAimState()
-	Pro.FireControl = fire
-	if aim ~= nil and aim.Valid == true and aim.Direction ~= nil then
-		Pro.AimDirection = aim.Direction
-		Pro.AimFor = target.id
-	end
-end
-
 local function trackAim()
 	local a = D.aim
 	if not a then return end
-	if Pro.AimDirection ~= nil and Pro.AimFor == a.id then
-		local pd = Pro.AimDirection
-		local pflat = math.sqrt(pd.X * pd.X + pd.Z * pd.Z)
-		if pflat >= 1e-4 then return math.atan2(pd.X, pd.Z), math.atan2(pd.Y, pflat), true end
-	end
 	local eyeP = cam.CFrame.Position
 	local at = chooseAim(a, eyeP)
 	if not at then return end
@@ -810,7 +647,6 @@ local function decide()
 				gnd = h.FloorMaterial ~= Enum.Material.Air, loud = false, low = 0,
 			}
 			ent.id = p
-			ent.char = other
 			checkKatana(p, other, ent, (wp - feetW).Magnitude)
 			if p:GetAttribute("TeamID") ~= team then
 				count += 1
@@ -964,43 +800,6 @@ local function decide()
 	else
 		D.aim, D.aimId = nil, nil
 	end
-	-- RivalsProAI perception: watch the current target, and keep watching the
-	-- last real target while it is hidden so corner pre-fire can trigger.
-	local proTarget = target
-	if proTarget == nil or proTarget.char == nil then
-		local last = Pro.LastTarget
-		if last ~= nil then
-			for _, f in foes do
-				if f.alive and f.id == last and f.char ~= nil then proTarget = f break end
-			end
-		end
-	end
-	if proTarget == nil or proTarget.char == nil then
-		local nearest, nearestDist = nil, math.huge
-		for _, f in foes do
-			if f.alive and f.char ~= nil then
-				local d = (f.wp - feetW).Magnitude
-				if d < nearestDist then nearest, nearestDist = f, d end
-			end
-		end
-		proTarget = nearest
-	end
-	D.prefire = false
-	proStep(now, proTarget)
-	if proTarget ~= nil and proTarget.char ~= nil then Pro.LastTarget = proTarget.id end
-	local proFire = Pro.FireControl
-	local proPrefire = Pro.Active and proFire ~= nil and proFire.CanFire == true
-		and proFire.Prefire == true and proFire.Reason == "corner_prefire"
-		and proTarget ~= nil and Pro.AimFor == proTarget.id
-	if proPrefire then
-		D.prefire = true
-		if not Pro.LastPrefire then D.stats.prefires = (D.stats.prefires or 0) + 1 end
-		if D.aim == nil then
-			D.aim = {id = proTarget.id, part = proTarget.part, ghost = proTarget.ghost or false, hold = false, prefire = true}
-			D.aimId = proTarget.id
-		end
-	end
-	Pro.LastPrefire = proPrefire
 	if lock or state.sn <= 0 then state.ky, state.kp = yaw, pitch end
 	state.sn = lock and 0 or state.sn + DT
 
@@ -1028,11 +827,6 @@ local function decide()
 			pit = dist > 3 and math.clamp(math.atan2(ahead.Y + 4.5 - (self.low > 0 and 3.5 or 4.5), math.max(dist, 6)), -0.5, 0.5)
 				or 0,
 		}
-	end
-	if D.prefire and Pro.AimDirection ~= nil and Pro.AimFor == D.aimId then
-		local pd = Pro.AimDirection
-		local pflat = math.sqrt(pd.X * pd.X + pd.Z * pd.Z)
-		if pflat >= 1e-4 then D.turn = {yaw = math.atan2(pd.X, pd.Z), pit = math.atan2(pd.Y, pflat)} end
 	end
 	D.lock, state.pdx, state.mk =
 		lock, {math.clamp(wrap(D.turn.yaw - yaw), -0.6, 0.6), math.clamp(D.turn.pit - pitch, -0.6, 0.6)}, act.move
@@ -1107,52 +901,16 @@ local function decide()
 		hold("D", rt > 0.38)
 		hold("A", rt < -0.38)
 	end
-	-- RivalsProAI hazard scan: escape blast/fire zones with camera-relative keys.
-	local hazardEvade, hazardJump = false, false
-	if opts.pro and Pro.Active and Pro.Hazards ~= nil and Pro.Hazards.InDanger == true
-		and Pro.Hazards.HasEscape == true then
-		local esc = Pro.Hazards.SafeEscapeDirection
-		if esc ~= nil then
-			local e = Vector3.new(esc.X, 0, esc.Z)
-			if e.Magnitude > 0.05 then
-				e = e.Unit
-				local cl, cr = cam.CFrame.LookVector, cam.CFrame.RightVector
-				local fwd = Vector3.new(cl.X, 0, cl.Z)
-				local right = Vector3.new(cr.X, 0, cr.Z)
-				fwd = fwd.Magnitude > 1e-3 and fwd.Unit or Vector3.new(0, 0, -1)
-				right = right.Magnitude > 1e-3 and right.Unit or Vector3.new(1, 0, 0)
-				local side, front = e:Dot(right), e:Dot(fwd)
-				hazardEvade = true
-				hold("W", front > 0.25)
-				hold("S", front < -0.25)
-				hold("D", side > 0.25)
-				hold("A", side < -0.25)
-				if math.abs(side) <= 0.25 then
-					local flip = math.floor(now * 5) % 2 == 0
-					hold("D", flip)
-					hold("A", not flip)
-				end
-				if not state.hazardEvade then D.stats.hazard_dodges = (D.stats.hazard_dodges or 0) + 1 end
-				local threat = Pro.Hazards.EarliestThreat
-				local eta = threat ~= nil and threat.TimeToDetonation or nil
-				if self.gnd and (eta == nil or eta <= 0.9) and now - (state.proHop or -9) >= 0.35 then
-					state.proHop, hazardJump = now, true
-				end
-			end
-		end
-	end
-	state.hazardEvade = hazardEvade
 	-- pro slide-hop: jump out of a brain-started slide while it still carries speed
-	local canSlide = (act.low == 1 or hazardEvade) and self.gnd and state.slide <= 0 and state.slcd <= 0
-		and (act.move > 0 or hazardEvade)
+	local canSlide = act.low == 1 and self.gnd and state.slide <= 0 and state.slcd <= 0 and act.move > 0
 	local slideHop = opts.pro and opts.hop and act.jump ~= 1 and state.slide >= PRO.hopMin and state.slide <= PRO.hopMax
-		and self.gnd and (act.move > 0 or hazardEvade) and hspeed > PRO.hopSpeed
+		and self.gnd and act.move > 0 and hspeed > PRO.hopSpeed
 	if slideHop then D.stats.hops = (D.stats.hops or 0) + 1 end
 	-- pro peek height: alternate standing and crouched holds so a repeat peek is not at the same height
 	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
 	state.wasPeek = D.peek and true or false
 	local peekCrouch = opts.pro and opts.peek and D.peek and state.peekLow and state.slide <= 0 and not canSlide
-	hold("Space", act.jump == 1 or smartJump or slideHop or hazardJump)
+	hold("Space", act.jump == 1 or smartJump or slideHop)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
@@ -1163,19 +921,13 @@ local function decide()
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
-	if act.jump == 1 or smartJump or slideHop or hazardJump then state.slide = 0 end
+	if act.jump == 1 or smartJump or slideHop then state.slide = 0 end
 	state.low = (act.low == 2 or state.slide > 0 or peekCrouch) and 1 or 0
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
 	hold("M2", ads)
 	state.ads = math.clamp(state.ads + (ads and DT / 0.2 * weapon.aim_speed or -DT / 0.12), 0, 1)
 	-- pro fires on its own while locked; the gate decides when the shot is on target
-	-- A real target is gated even when Perception has no valid aim direction yet,
-	-- so "no_aim" is a block rather than a missed gate. Ghost targets have no
-	-- Character and never get a TargetId, so practice firing stays ungated.
-	local proFC = (Pro.Active and D.aim ~= nil and Pro.TargetId == D.aim.id) and Pro.FireControl or nil
-	local proCanPrefire = proFC ~= nil and proFC.CanFire == true and proFC.Prefire == true
-		and proFC.Reason == "corner_prefire"
-	local wantFire = (lock and not raised and (opts.pro or act.fire == 1)) or proCanPrefire
+	local wantFire = lock and not raised and (opts.pro or act.fire == 1)
 	local gateOk = true
 	if wantFire and opts.pro and opts.gate then
 		gateOk = false
@@ -1205,16 +957,6 @@ local function decide()
 			end
 		end
 		if not gateOk then D.stats.gated = (D.stats.gated or 0) + 1 end
-	end
-	-- RivalsProAI FireControl: reaction/deflect/visibility block, peek bypass,
-	-- and corner pre-fire. Pre-fire already points at the peek edge.
-	if wantFire and proFC ~= nil then
-		if proFC.CanFire ~= true then
-			gateOk = false
-			D.stats.pro_blocked = (D.stats.pro_blocked or 0) + 1
-		elseif proCanPrefire then
-			gateOk = true
-		end
 	end
 	local fire = wantFire and gateOk
 	hold("M1", fire)
@@ -1331,12 +1073,12 @@ table.insert(D.cons, RunService.RenderStepped:Connect(function(dt)
 	local y, p = look()
 	dt = math.min(dt, 0.05)
 	local mx, my
-	local active = D.lock or D.peek or D.prefire
+	local active = D.lock or D.peek
 	local speed = active and opts.aim or opts.look
 	local t, top
 	if D.peek then
 		t, top = (opts.pro and 0.09 or 0.1) / speed, (opts.pro and 8 or 7) * speed
-	elseif D.lock or D.prefire then
+	elseif D.lock then
 		if opts.pro and opts.track then t, top = 0.075 / speed, 10 * speed
 		else t, top = 0.1 / speed, 7 * speed end
 	else
@@ -1374,9 +1116,7 @@ function D.start()
 	state.tid, state.bail, state.rgun = nil, nil, nil
 	state.dodgeDir, state.dodgeNext, state.dodgeFlip, state.hurtPending = 0, 0, -9, false
 	state.peekLow, state.wasPeek = true, false
-	state.hazardEvade, state.proHop = false, nil
-	D.trk, D.aim, D.aimId, D.peek, D.prefire, D.lock = {}, nil, nil, false, false, false
-	Pro.LastPrefire = false
+	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
 end
@@ -1391,7 +1131,6 @@ function D.unload()
 	if D.dead then return end
 	D.on, D.dead = false, true
 	release()
-	proReset()
 	for _, c in D.cons do c:Disconnect() end
 	text:Remove()
 	box:Remove()
@@ -3708,116 +3447,6 @@ end
 local run, err = loadstring("return function(readfile, isfile, ...) " .. code .. "\nend", "=rivals_ai")
 if not run then tell("Could not start: " .. tostring(err):sub(1, 120)) return end
 run()(read, has)
-
--- RivalsProAI hub bridge: load the modular AI from rivals-pro-ai/ and hand it
--- to the Nightline runtime through getgenv().RivalsProAI. Fetched in the
--- background so a slow GitHub never delays the aimbot itself.
-local PRO_FILES = {
-    {name = "AI_Config", deps = {}},
-    {name = "AI_MathAndPhysics", deps = {"AI_Config"}},
-    {name = "AI_Perception", deps = {"AI_Config", "AI_MathAndPhysics"}},
-    {name = "AI_ParkourEngine", deps = {"AI_Config", "AI_MathAndPhysics"}},
-    {name = "AI_MapMemory", deps = {"AI_Config"}, optional = true},
-}
-local function proBase()
-    local override = getgenv().RivalsProAIBase
-    if override ~= nil and tostring(override) ~= "" then return normBase(override) end
-    return normBase((MIRROR:gsub("assets/?$", "rivals-pro-ai/")))
-end
-local function getRaw(url)
-    local web = request or http_request or (syn and syn.request)
-    local sep = url:find("?", 1, true) and "&" or "?"
-    for attempt = 1, 3 do
-        local ok, d = pcall(function() return game:HttpGet(url .. sep .. "try=" .. attempt) end)
-        if ok and type(d) == "string" and #d > 0 and d:sub(1, 3) ~= "404" and d:sub(1, 15) ~= "<!DOCTYPE html>" then
-            return d
-        end
-        if web then
-            local ok2, r = pcall(web, {Url = url, Method = "GET"})
-            if ok2 and type(r) == "table" and type(r.Body) == "string" and #r.Body > 0 then return r.Body end
-        end
-        task.wait(attempt * 0.35)
-    end
-    return nil
-end
-local function proLoad()
-    local base = proBase()
-    local sources, optionalErrors = {}, {}
-    for _, entry in ipairs(PRO_FILES) do
-        local src = getRaw(base .. entry.name .. ".lua")
-        if src then
-            sources[entry.name] = src
-        elseif entry.optional then
-            optionalErrors[entry.name] = "download " .. entry.name .. ".lua"
-        else
-            return nil, "download " .. entry.name .. ".lua"
-        end
-    end
-    local mods = {}
-    for _, entry in ipairs(PRO_FILES) do
-        local src = sources[entry.name]
-        if src ~= nil then
-            local deps, modErr, depsOk = {}, nil, true
-            for _, dep in ipairs(entry.deps) do
-                if not mods[dep] then depsOk, modErr = false, "missing dependency " .. dep break end
-                deps[dep] = mods[dep]
-            end
-            local mod = nil
-            if depsOk then
-                local body = src:gsub("require%s*%(%s*script%.Parent%.([%w_]+)%s*%)", function(dep)
-                    return "__deps." .. dep
-                end)
-                local chunk, compileErr = loadstring("return function(__deps)\n" .. body .. "\nend", "=RivalsProAI_" .. entry.name)
-                if not chunk then
-                    modErr = tostring(compileErr)
-                else
-                    local ok, factory = pcall(chunk)
-                    if not ok then
-                        modErr = tostring(factory)
-                    else
-                        local ok2, built = pcall(factory, deps)
-                        if ok2 and type(built) == "table" then
-                            mod = built
-                        else
-                            modErr = tostring(built)
-                        end
-                    end
-                end
-            end
-            if mod ~= nil then
-                mods[entry.name] = mod
-            elseif entry.optional then
-                optionalErrors[entry.name] = entry.name .. ": " .. tostring(modErr)
-            else
-                return nil, entry.name .. ": " .. tostring(modErr)
-            end
-        end
-    end
-    return {
-        Version = "hub-bridge-1",
-        Config = mods.AI_Config,
-        MathAndPhysics = mods.AI_MathAndPhysics,
-        Perception = mods.AI_Perception,
-        ParkourEngine = mods.AI_ParkourEngine,
-        MapMemory = mods.AI_MapMemory,
-        Modules = mods,
-        OptionalErrors = optionalErrors,
-        Base = base,
-        LoadedAt = os.clock(),
-    }
-end
-task.spawn(function()
-    local ok, bundle, loadErr = pcall(proLoad)
-    if not ok then bundle, loadErr = nil, bundle end
-    if bundle then
-        getgenv().RivalsProAI = bundle
-        getgenv().RivalsProAI_Error = nil
-        pcall(tell, "Rivals Pro AI connected")
-    else
-        getgenv().RivalsProAI_Error = tostring(loadErr or "load failed")
-        pcall(tell, "Rivals Pro AI load failed: " .. tostring(loadErr or "unknown"):sub(1, 100))
-    end
-end)
 
 -- get the map as soon as a match opens, so it is there before F4
 local S, seen = getgenv().NLRivalsAI, nil
