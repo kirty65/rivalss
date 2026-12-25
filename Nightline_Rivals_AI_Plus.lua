@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "b465d27f", size = 50254, parts = {50254}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "19031eab", size = 50837, parts = {50837}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -148,7 +148,7 @@ local PRO = {
 	peekKeep = 0.45, peekDist = 90,
 	-- dodge cadence: guides put pro strafe flips around every 0.3-0.7 s
 	dodgeBase = 0.49, dodgeJit = 0.19, dodgeMin = 0.30, dodgeMax = 0.68, dodgeDist = 68, dodgeWall = 0.15,
-	hurtWithin = 0.12, minFlip = 0.16,
+	hurtWithin = 0.12, minFlip = 0.16, hurtHopWithin = 0.12, hurtHopGap = 0.85,
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2, chainWindow = 1.2,
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
@@ -1054,6 +1054,14 @@ local function decide()
 		D.stats.hops = (D.stats.hops or 0) + 1
 		state.slideHopLast = now
 	end
+	-- pro hurt-hop: a fresh hit while someone is close hops to break their tracking, with a cooldown
+	local hurtHop = false
+	if opts.pro and opts.hop and state.hurt and now - state.hurt <= PRO.hurtHopWithin
+		and self.gnd and state.slide <= 0 and not canSlide and not peekHold and nearVis <= PRO.dodgeDist
+		and now - (state.hurtHopLast or -9) >= PRO.hurtHopGap and act.jump ~= 1 and not slideHop then
+		hurtHop, state.hurtHopLast = true, now
+		D.stats.dodgeHops = (D.stats.dodgeHops or 0) + 1
+	end
 	-- pro peek height: alternate standing and crouched holds so a repeat peek is not at the same height
 	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
 	state.wasPeek = D.peek and true or false
@@ -1080,7 +1088,7 @@ local function decide()
 	else
 		state.parkourAt = nil
 	end
-	hold("Space", act.jump == 1 or smartJump or slideHop or watchdogJump or parkourJump)
+	hold("Space", act.jump == 1 or smartJump or slideHop or hurtHop or watchdogJump or parkourJump)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
@@ -1093,7 +1101,7 @@ local function decide()
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
-	if act.jump == 1 or smartJump or slideHop or watchdogJump or parkourJump then state.slide = 0 end
+	if act.jump == 1 or smartJump or slideHop or hurtHop or watchdogJump or parkourJump then state.slide = 0 end
 	state.low = (act.low == 2 or state.slide > 0 or peekCrouch) and 1 or 0
 	state.air = not self.gnd
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
@@ -1292,7 +1300,7 @@ function D.start()
 	state.unstickJump, state.unstickSide = false, 1
 	state.peekLow, state.wasPeek = true, false
 	state.hopAt, state.weaveDir, state.weaveNext, state.parkourAt, state.parkourLast = nil, 0, 0, nil, -9
-	state.slideInAt, state.slideInLast, state.slideHopLast, state.air = nil, -9, -9, false
+	state.slideInAt, state.slideInLast, state.slideHopLast, state.hurtHopLast, state.air = nil, -9, -9, -9, false
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
