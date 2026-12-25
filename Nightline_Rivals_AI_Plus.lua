@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "89b10d52", size = 53289, parts = {53289}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "dc12b3f0", size = 53637, parts = {53637}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -159,7 +159,7 @@ local PRO = {
 	-- spacing: hold a working range instead of walking into their face or a blade
 	spaceGun = 14, spaceGunHard = 8, spaceBlade = 24, spaceBladeHard = 15, spaceWall = 0.22,
 	-- jump discipline: one jump at a time, no hopping inside a visible gunfight
-	jumpGap = 0.5, jumpCombatDist = 26, hurtHopNear = 11,
+	jumpGap = 0.5, jumpCombatDist = 26, hurtHopNear = 18,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
 	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
 	katanaDist = 120,
@@ -899,8 +899,12 @@ local function decide()
 	local rootVel = root.AssemblyLinearVelocity
 	local hspeed = math.sqrt(rootVel.X * rootVel.X + rootVel.Z * rootVel.Z)
 	local airTime = self.gnd and 0 or (state.airTime or 0) + DT
+	-- spacing hold: with a gun out inside keep range, holding ground is deliberate, not being stuck
+	local moveFw = act.move > 0 and math.cos((act.move - 1) * math.pi / 4) or 0
+	local spacingHold = opts.pro and weapon.melee == 0 and moveFw > 0.38
+		and (nearGun <= PRO.spaceGun or nearBlade <= PRO.spaceBlade)
 	local smartJump, smartDir = false, 0
-	if opts.smart and act.move > 0 and self.gnd then
+	if opts.smart and act.move > 0 and self.gnd and not spacingHold then
 		if hspeed < 6 then
 			local hi = ((act.move - 1) * 2) % 16
 			local c = math.min(self.lidar[hi * 3 + 2] or 1, self.lidar[hi * 3 + 3] or 1)
@@ -915,7 +919,7 @@ local function decide()
 	-- moved for stuckWindow. hop once, then hold a side-step for unstickTime; sides alternate
 	-- and actions keep unstickMinGap between them.
 	local watchdogJump, watchdogDir = false, 0
-	if opts.smart then
+	if opts.smart and not spacingHold then
 		if act.move > 0 and hspeed < PRO.stuckSpeed then
 			local anchor = state.stuckPos
 			if not anchor then
