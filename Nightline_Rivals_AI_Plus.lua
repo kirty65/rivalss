@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "93f2a7fa", size = 53920, parts = {53920}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "4191f21d", size = 54014, parts = {54014}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -1122,9 +1122,10 @@ local function decide()
 			D.stats.parkour = (D.stats.parkour or 0) + 1
 		end
 	end
-	-- pro double jump: Fists give a second air jump; use it at the fall of a hidden sprint or a fresh hit
+	-- pro double jump: Fists, Bow and Daggers give a second air jump; use it at the fall of a hidden sprint or a fresh hit
 	local doubleJump = false
-	if opts.pro and opts.jump and jumpReady and not self.gnd and melee.name == "Fists" and rootVel.Y < PRO.djFall
+	local djWeapon = melee.name == "Fists" or melee.name == "Bow" or melee.name == "Daggers"
+	if opts.pro and opts.jump and jumpReady and not self.gnd and djWeapon and rootVel.Y < PRO.djFall
 		and airTime >= PRO.djDelay and now - (state.doubleJumpAt or -9) >= PRO.djGap and not peekHold
 		and ((not seen and not lock and hspeed > PRO.parkourSpeed and act.move > 0)
 			or (state.hurt and now - state.hurt <= PRO.hurtHopWithin)) then
