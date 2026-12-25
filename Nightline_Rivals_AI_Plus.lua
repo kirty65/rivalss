@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "b524602a", size = 49568, parts = {49568}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "2ff10ac8", size = 50085, parts = {50085}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -150,9 +150,10 @@ local PRO = {
 	dodgeBase = 0.49, dodgeJit = 0.19, dodgeMin = 0.30, dodgeMax = 0.68, dodgeDist = 68, dodgeWall = 0.15,
 	hurtWithin = 0.12, minFlip = 0.16,
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
-	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2,
+	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2, chainWindow = 1.2,
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
 	parkourSpeed = 12, wallHopDist = 0.14, wallHopUp = 1.2, parkourBase = 1.1, parkourJit = 0.9, parkourGap = 0.5,
+	gapHopDist = 12, gapNear = 14,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
 	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
 	katanaDist = 120,
@@ -355,7 +356,7 @@ local state = {
 	peekLow = true, wasPeek = false,
 	stuckAt = nil, stuckPos = nil, unstickUntil = 0, unstickAt = -9, unstickJump = false, unstickSide = 1,
 	hopAt = nil, weaveDir = 0, weaveNext = 0, parkourAt = nil, parkourLast = -9,
-	slideInAt = nil, slideInLast = -9, air = false,
+	slideInAt = nil, slideInLast = -9, slideHopLast = -9, air = false,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -1022,17 +1023,22 @@ local function decide()
 		hold("D", rt > 0.38)
 		hold("A", rt < -0.38)
 	end
-	-- pro slide start: hidden and sprinting, fire a slide on a jittered cadence
-	local proSlide = false
+	-- pro slide start: hidden and sprinting, fire a slide on a jittered cadence or chain one on landing after a slide-hop
+	local proSlide, landed = false, state.air and self.gnd
 	if opts.pro and opts.slide and opts.hop and not seen and not peekHold and not lock
 		and self.gnd and act.low == 0 and act.jump ~= 1 and act.move > 0 and fw > 0.38
 		and hspeed > PRO.slideInSpeed and state.slide <= 0 and state.slcd <= 0 then
-		if state.slideInAt == nil then
-			state.slideInAt = now + PRO.slideInBase + math.random() * PRO.slideInJit
-		end
-		if now >= state.slideInAt and now - (state.slideInLast or -9) >= PRO.slideInGap then
+		if landed and now - (state.slideHopLast or -9) <= PRO.chainWindow then
 			proSlide, state.slideInLast = true, now
 			state.slideInAt = now + PRO.slideInBase + math.random() * PRO.slideInJit
+		else
+			if state.slideInAt == nil then
+				state.slideInAt = now + PRO.slideInBase + math.random() * PRO.slideInJit
+			end
+			if now >= state.slideInAt and now - (state.slideInLast or -9) >= PRO.slideInGap then
+				proSlide, state.slideInLast = true, now
+				state.slideInAt = now + PRO.slideInBase + math.random() * PRO.slideInJit
+			end
 		end
 	else
 		state.slideInAt = nil
@@ -1042,24 +1048,28 @@ local function decide()
 	local slideHop = opts.pro and opts.hop and act.jump ~= 1 and state.slide >= PRO.hopMin
 		and state.slide <= math.min(PRO.hopMax, state.hopAt or PRO.hopMax)
 		and self.gnd and act.move > 0 and hspeed > PRO.hopSpeed
-	if slideHop then D.stats.hops = (D.stats.hops or 0) + 1 end
+	if slideHop then
+		D.stats.hops = (D.stats.hops or 0) + 1
+		state.slideHopLast = now
+	end
 	-- pro peek height: alternate standing and crouched holds so a repeat peek is not at the same height
 	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
 	state.wasPeek = D.peek and true or false
 	local peekCrouch = opts.pro and opts.peek and D.peek and state.peekLow and state.slide <= 0 and not canSlide
-	-- pro parkour: out of sight and sprinting, hop on a rising route, a wall ahead, a jittered cadence or a landing
-	local parkourJump, landed = false, state.air and self.gnd
+	-- pro parkour: out of sight and sprinting, hop on a rising route, a wall ahead or beside, a jittered cadence or a landing
+	local parkourJump = false
 	if opts.pro and opts.jump and self.gnd and not seen and not peekHold and not lock and state.slide <= 0
 		and act.move > 0 and fw > 0.38 and hspeed > PRO.parkourSpeed and act.jump ~= 1 and not canSlide then
 		if state.parkourAt == nil then
 			state.parkourAt = now + PRO.parkourBase + math.random() * PRO.parkourJit
 		end
-		local rq, rq1 = Brain.route(D.map, self, foes)
+		local rq, rq1, rpd = Brain.route(D.map, self, foes)
 		local routeUp = math.max(rq.Y, rq1.Y) - pos.Y
 		local frontWall = math.min(self.lidar[2] or 1, self.lidar[3] or 1)
 		local sideWall = math.min(self.lidar[14] or 1, self.lidar[15] or 1, self.lidar[38] or 1, self.lidar[39] or 1)
+		local gapAhead = rpd >= 12 and (rq - rq1).Magnitude > PRO.gapHopDist and (rq1 - pos).Magnitude <= PRO.gapNear
 		local gapOk = now - (state.parkourLast or -9) >= PRO.parkourGap
-		if gapOk and (routeUp > PRO.wallHopUp or frontWall < PRO.wallHopDist or sideWall < PRO.wallHopDist or now >= state.parkourAt or landed) then
+		if gapOk and (routeUp > PRO.wallHopUp or gapAhead or frontWall < PRO.wallHopDist or sideWall < PRO.wallHopDist or now >= state.parkourAt or landed) then
 			parkourJump = true
 			state.parkourLast = now
 			state.parkourAt = now + PRO.parkourBase + math.random() * PRO.parkourJit
@@ -1280,7 +1290,7 @@ function D.start()
 	state.unstickJump, state.unstickSide = false, 1
 	state.peekLow, state.wasPeek = true, false
 	state.hopAt, state.weaveDir, state.weaveNext, state.parkourAt, state.parkourLast = nil, 0, 0, nil, -9
-	state.slideInAt, state.slideInLast, state.air = nil, -9, false
+	state.slideInAt, state.slideInLast, state.slideHopLast, state.air = nil, -9, -9, false
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
