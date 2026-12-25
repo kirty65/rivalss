@@ -133,7 +133,7 @@ local opts = {
 }
 local D = {
 	opt = opts, gunsonly = true, on = false, heat = 0.6, held = {}, log = {},
-	stats = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0}, cons = {},
+	stats = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0, unstick = 0}, cons = {},
 	trk = {},
 }
 getgenv().NLRivalsAI = D
@@ -141,7 +141,7 @@ getgenv().NLRivalsAI = D
 -- Pro counter tuning. Distances in studs, time in seconds, speed in studs/s.
 -- The arena gravity is 49.05; lead is one 15 Hz tick ahead, capped for fast peaks.
 local PRO = {
-	lead = 0.075, leadMax = 2.8, leadYMax = 1.6, grav = 49.05,
+	lead = 0.075, leadTMin = 0.05, leadTMax = 0.16, leadMax = 2.8, leadYMax = 1.6, grav = 49.05,
 	revHold = 0.18, revLead = 0.3, revGap = 0.1,
 	revAim = 0.30, erraticWindow = 0.75, airDist = 28, bodyDist = 70,
 	threatDot = 0.94, threatBonus = 0.05, lowHp = 60, lowBonus = 0.03, stickyBonus = 0.07,
@@ -152,6 +152,8 @@ local PRO = {
 	hopMin = 0.35, hopMax = 0.88, hopSpeed = 5,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
 	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
+	katanaDist = 120,
+	stuckSpeed = 3, stuckWindow = 0.55, stuckMove = 2.2, unstickTime = 0.34, unstickMinGap = 0.55,
 }
 
 local KEY = {
@@ -347,6 +349,7 @@ local state = {
 	pdx = {0, 0}, sn = 9, ky = 0, kp = 0, lv = Vector3.zero, mk = 0, sy = 0,
 	tid = nil, bail = nil, dodgeDir = 0, dodgeNext = 0, dodgeFlip = -9, hurtPending = false,
 	peekLow = true, wasPeek = false,
+	stuckAt = nil, stuckPos = nil, unstickUntil = 0, unstickAt = -9, unstickJump = false, unstickSide = 1,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -379,14 +382,23 @@ for _, id in {
 } do REFLECT[tostring(id)] = true end
 
 local guard = {}
+-- resolve the Animator directly instead of walking every descendant of every model
+local function animatorOf(obj)
+	local a = obj:FindFirstChildOfClass("Animator")
+	if a then return a end
+	local h = obj:FindFirstChildOfClass("Humanoid")
+	if h then
+		a = h:FindFirstChildOfClass("Animator")
+		if a then return a end
+	end
+	for _, d in obj:GetDescendants() do if d:IsA("Animator") then return d end end
+end
 local function isReflecting(obj)
-	for _, a in obj:GetDescendants() do
-		if a:IsA("Animator") then
-			for _, t in a:GetPlayingAnimationTracks() do
-				local anim = t.Animation
-				if anim and REFLECT[anim.AnimationId:match("%d+") or ""] then return true end
-			end
-		end
+	local a = animatorOf(obj)
+	if not a then return false end
+	for _, t in a:GetPlayingAnimationTracks() do
+		local anim = t.Animation
+		if anim and REFLECT[anim.AnimationId:match("%d+") or ""] then return true end
 	end
 	return false
 end
@@ -395,13 +407,19 @@ local function checkKatana(p, char, e, dist)
 	local last = guard[p] or {at = -9}
 	guard[p] = last
 	local up, now = false, os.clock()
-	local vm = workspace:FindFirstChild("ViewModels")
-	if vm then
-		for _, v in vm:GetChildren() do
-			if v:IsA("Model") and v.Name:sub(1, #p.Name + 3) == p.Name .. " - " and isReflecting(v) then up = true end
+	-- distant models are never scanned for the reflect animation; only their damage fallback counts
+	if dist <= PRO.katanaDist then
+		local vm = workspace:FindFirstChild("ViewModels")
+		if vm then
+			for _, v in vm:GetChildren() do
+				if v:IsA("Model") and v.Name:sub(1, #p.Name + 3) == p.Name .. " - " and isReflecting(v) then
+					up = true
+					break
+				end
+			end
 		end
+		if not up then up = isReflecting(char) end
 	end
-	if not up then up = isReflecting(char) end
 	-- also count damage right after a shot if they're too far away to hit us with the sword
 	if up then
 		e.gun, D.stats.seen_reflect = "Katana", (D.stats.seen_reflect or 0) + 1
@@ -474,12 +492,14 @@ local function chooseAim(a, eyeP)
 			local age = math.max(0, now - (tr.revAt or -9))
 			local scale = 1
 			if age < PRO.revHold then scale = PRO.revLead + (1 - PRO.revLead) * (age / PRO.revHold) end
-			local lx, lz = tr.vel.X * PRO.lead * scale, tr.vel.Z * PRO.lead * scale
+			-- a slower aim speed needs a longer lead horizon to close the same angle
+			local horizon = math.clamp(PRO.lead / math.max(opts.aim or 1, 0.2), PRO.leadTMin, PRO.leadTMax)
+			local lx, lz = tr.vel.X * horizon * scale, tr.vel.Z * horizon * scale
 			local flat = math.sqrt(lx * lx + lz * lz)
 			if flat > PRO.leadMax then lx, lz = lx / flat * PRO.leadMax, lz / flat * PRO.leadMax end
 			local ly = 0
 			if not tr.gnd then
-				ly = math.clamp(tr.vel.Y * PRO.lead - 0.5 * PRO.grav * PRO.lead * PRO.lead, -PRO.leadYMax, PRO.leadYMax)
+				ly = math.clamp(tr.vel.Y * horizon - 0.5 * PRO.grav * horizon * horizon, -PRO.leadYMax, PRO.leadYMax)
 			end
 			off = Vector3.new(lx, ly, lz)
 		end
@@ -623,13 +643,15 @@ local function decide()
 	end
 
 	-- several duels can be running in the same server
-	local foes, mates, count = {}, {}, 0
+	local mates, count = {}, 0
 	local env, team = me:GetAttribute("EnvironmentID"), me:GetAttribute("TeamID")
 	if env == nil or team == nil then
 		D.ghost, D.foes, D.M, D.A = nil, nil, nil, nil
 		release()
 		return say("waiting for duel and team data")
 	end
+	-- gather everyone, then rank enemies so a 4v4/5v5 still feeds the brain the three that matter
+	local ranked = {}
 	for _, p in Players:GetPlayers() do
 		local other = p.Character
 		local r, h = other and other:FindFirstChild("HumanoidRootPart"), other and other:FindFirstChildOfClass("Humanoid")
@@ -647,15 +669,36 @@ local function decide()
 				gnd = h.FloorMaterial ~= Enum.Material.Air, loud = false, low = 0,
 			}
 			ent.id = p
-			checkKatana(p, other, ent, (wp - feetW).Magnitude)
+			local dist = (wp - feetW).Magnitude
+			checkKatana(p, other, ent, dist)
 			if p:GetAttribute("TeamID") ~= team then
 				count += 1
-				if #foes < 3 then table.insert(foes, ent) end
+				local toUs = pos - q
+				local threat = 0
+				if ent.alive and toUs.Magnitude > 0.1 then
+					local u, ep = toUs.Unit, ent.pit or 0
+					if math.sin(ent.yaw) * math.cos(ep) * u.X + math.sin(ep) * u.Y + math.cos(ent.yaw) * math.cos(ep) * u.Z > PRO.threatDot then threat = 1 end
+				end
+				local vis = ent.alive and (clear(eye, wp + Vector3.new(0, 4.7, 0)) or clear(eye, wp + Vector3.new(0, 2.5, 0))) and 1 or 0
+				table.insert(ranked, {
+					ent = ent, i = count, vis = vis, threat = threat,
+					low = (ent.hp or 150) <= PRO.lowHp and 1 or 0, dist = dist,
+				})
 			elseif #mates < 2 then
 				table.insert(mates, ent)
 			end
 		end
 	end
+	-- stable on ties: index breaks equal rank so fixture order is preserved
+	table.sort(ranked, function(a, b)
+		if a.vis ~= b.vis then return a.vis > b.vis end
+		if a.threat ~= b.threat then return a.threat > b.threat end
+		if a.low ~= b.low then return a.low > b.low end
+		if a.dist ~= b.dist then return a.dist < b.dist end
+		return a.i < b.i
+	end)
+	local foes = {}
+	for i = 1, math.min(#ranked, 3) do foes[i] = ranked[i].ent end
 	D.real = count
 	-- practice target: with nobody in the duel, walk the stored practice target as the opponent
 	if count > 0 then
@@ -847,6 +890,38 @@ local function decide()
 			end
 		end
 	end
+	-- stuck watchdog: the route says walk, the wall sensor is silent, but the root has not
+	-- moved for stuckWindow. hop once, then hold a side-step for unstickTime; sides alternate
+	-- and actions keep unstickMinGap between them.
+	local watchdogJump, watchdogDir = false, 0
+	if opts.smart then
+		if act.move > 0 and hspeed < PRO.stuckSpeed then
+			local anchor = state.stuckPos
+			if not anchor then
+				state.stuckPos, state.stuckAt = root.Position, now
+			else
+				local dx, dz = root.Position.X - anchor.X, root.Position.Z - anchor.Z
+				if dx * dx + dz * dz > PRO.stuckMove * PRO.stuckMove then
+					state.stuckPos, state.stuckAt = root.Position, now
+				elseif now - state.stuckAt >= PRO.stuckWindow and now - (state.unstickAt or -9) >= PRO.unstickMinGap then
+					state.unstickAt, state.unstickUntil = now, now + PRO.unstickTime
+					state.unstickSide = -(state.unstickSide or 1)
+					state.unstickJump = true
+					state.stuckPos, state.stuckAt = root.Position, now
+					D.stats.unstick = (D.stats.unstick or 0) + 1
+				end
+			end
+		else
+			state.stuckPos, state.stuckAt = nil, nil
+		end
+		if now < (state.unstickUntil or 0) then
+			watchdogDir = state.unstickSide or 1
+			if state.unstickJump then
+				watchdogJump = true
+				state.unstickJump = false
+			end
+		end
+	end
 	local angle = (act.move - 1) * math.pi / 4
 	local fw, rt = act.move > 0 and math.cos(angle) or 0, act.move > 0 and -math.sin(angle) or 0
 	hold("W", fw > 0.38)
@@ -891,7 +966,10 @@ local function decide()
 	else
 		state.dodgeDir, state.hurtPending = 0, false
 	end
-	if dodgeDir ~= 0 then
+	if watchdogDir ~= 0 then
+		hold("D", watchdogDir > 0)
+		hold("A", watchdogDir < 0)
+	elseif dodgeDir ~= 0 then
 		hold("D", dodgeDir > 0)
 		hold("A", dodgeDir < 0)
 	elseif smartDir ~= 0 then
@@ -910,7 +988,7 @@ local function decide()
 	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
 	state.wasPeek = D.peek and true or false
 	local peekCrouch = opts.pro and opts.peek and D.peek and state.peekLow and state.slide <= 0 and not canSlide
-	hold("Space", act.jump == 1 or smartJump or slideHop)
+	hold("Space", act.jump == 1 or smartJump or slideHop or watchdogJump)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
@@ -921,7 +999,7 @@ local function decide()
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
-	if act.jump == 1 or smartJump or slideHop then state.slide = 0 end
+	if act.jump == 1 or smartJump or slideHop or watchdogJump then state.slide = 0 end
 	state.low = (act.low == 2 or state.slide > 0 or peekCrouch) and 1 or 0
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
 	hold("M2", ads)
@@ -1115,6 +1193,8 @@ function D.start()
 	D.on, D.born = true, os.clock()
 	state.tid, state.bail, state.rgun = nil, nil, nil
 	state.dodgeDir, state.dodgeNext, state.dodgeFlip, state.hurtPending = 0, 0, -9, false
+	state.stuckAt, state.stuckPos, state.unstickUntil, state.unstickAt = nil, nil, 0, -9
+	state.unstickJump, state.unstickSide = false, 1
 	state.peekLow, state.wasPeek = true, false
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
@@ -1242,7 +1322,7 @@ local iSpeed = live:AddInfo({Icon = "zap", Title = "Thinking speed", Text = "-"}
 
 local run = Play:AddGroupbox({Name = "This session", Side = "Right"})
 local stats = run:AddLabel("Nothing yet. Turn the AI on in a match.", true)
-run:AddButton({Text = "Clear numbers", Func = function() S.stats, S.played = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0}, 0 say("Numbers cleared") end})
+run:AddButton({Text = "Clear numbers", Func = function() S.stats, S.played = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0, unstick = 0}, 0 say("Numbers cleared") end})
 
 -- Skill -------------------------------------------------------------------------------------------------------------------
 local LEVELS = {["Full strength"] = {100, 0, 0}, ["Medium"] = {70, 250, 4}, ["Easy"] = {40, 500, 9}}
@@ -1366,8 +1446,8 @@ local conn = Run.Heartbeat:Connect(function()
         iMove:SetText(doing(A))
         iSpeed:SetText(("%.1f ms for each decision, 15 a second"):format(S.ms or 0))
         local s = S.stats
-        stats:SetText(("Played %d s, %d decisions\nReloads: %d   Gun swaps: %d\nPro: %d reversals, %d dodges, %d hops, %d gated%s"):format(S.played or 0, s.steps, s.reloads or 0, s.swaps or 0,
-            s.reversals or 0, s.dodges or 0, s.hops or 0, s.gated or 0,
+        stats:SetText(("Played %d s, %d decisions\nReloads: %d   Gun swaps: %d\nPro: %d reversals, %d dodges, %d hops, %d gated, %d unstuck%s"):format(S.played or 0, s.steps, s.reloads or 0, s.swaps or 0,
+            s.reversals or 0, s.dodges or 0, s.hops or 0, s.gated or 0, s.unstick or 0,
             s.shots > 0 and ("\nPractice target: %d of %d shots hit, %d down"):format(s.hits, s.shots, s.kills) or ""))
     end
     iMap:SetText(S.map and S.map.h.name .. ", ready" or S.model and S.model.Name .. ", no copy yet" or "Not in a match")
