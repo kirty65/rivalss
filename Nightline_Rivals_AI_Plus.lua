@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "4191f21d", size = 54014, parts = {54014}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "73ee97ed", size = 54099, parts = {54099}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -908,7 +908,8 @@ local function decide()
 	local spacingHold = opts.pro and weapon.melee == 0 and moveFw > 0.38
 		and (nearGun <= spaceGunKeep or nearBlade <= PRO.spaceBlade)
 	local smartJump, smartDir = false, 0
-	if opts.smart and act.move > 0 and self.gnd and not spacingHold then
+	if opts.smart and act.move > 0 and self.gnd and not spacingHold
+		and (not seen or nearVis > PRO.jumpCombatDist) then
 		if hspeed < 6 then
 			local hi = ((act.move - 1) * 2) % 16
 			local c = math.min(self.lidar[hi * 3 + 2] or 1, self.lidar[hi * 3 + 3] or 1)
@@ -946,7 +947,7 @@ local function decide()
 		if now < (state.unstickUntil or 0) then
 			watchdogDir = state.unstickSide or 1
 			if state.unstickJump then
-				watchdogJump = true
+				watchdogJump = not seen or nearVis > PRO.jumpCombatDist
 				state.unstickJump = false
 			end
 		end
