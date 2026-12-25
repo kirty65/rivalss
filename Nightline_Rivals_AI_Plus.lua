@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "ed59b47c", size = 53723, parts = {53723}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "7f9d9ab3", size = 53745, parts = {53745}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -154,7 +154,7 @@ local PRO = {
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2,
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
 	weavePace = 0.0125, weavePaceMin = 0.75, weavePaceMax = 1.1,
-	parkourSpeed = 12, wallHopDist = 0.14, wallHopUp = 1.2, parkourGap = 0.9,
+	parkourSpeed = 12, wallHopDist = 0.14, sideWallDist = 0.06, wallHopUp = 1.2, parkourGap = 0.9,
 	gapHopDist = 12, gapNear = 14, dropEdge = 2.5,
 	-- spacing: hold a working range instead of walking into their face or a blade
 	spaceGun = 18, spaceGunHard = 11, spaceBlade = 26, spaceBladeHard = 16, spaceWall = 0.22, spaceReload = 26,
@@ -1112,7 +1112,7 @@ local function decide()
 		local sideWall = math.min(self.lidar[14] or 1, self.lidar[15] or 1, self.lidar[38] or 1, self.lidar[39] or 1)
 		local gapAhead = rpd >= 12 and (rq - rq1).Magnitude > PRO.gapHopDist and (rq1 - pos).Magnitude <= PRO.gapNear
 		local gapOk = now - (state.parkourLast or -9) >= PRO.parkourGap and jumpReady
-		if gapOk and (routeUp > PRO.wallHopUp or gapAhead or frontWall < PRO.wallHopDist or sideWall < PRO.wallHopDist) then
+		if gapOk and (routeUp > PRO.wallHopUp or gapAhead or frontWall < PRO.wallHopDist or sideWall < PRO.sideWallDist) then
 			parkourJump = true
 			state.parkourLast = now
 			D.stats.parkour = (D.stats.parkour or 0) + 1
