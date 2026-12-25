@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "d10bbbcf", size = 50745, parts = {50745}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "89c76c3e", size = 50708, parts = {50708}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -1052,10 +1052,10 @@ local function decide()
 		and state.slide <= math.min(PRO.hopMax, state.hopAt or PRO.hopMax)
 		and self.gnd and act.move > 0 and hspeed > PRO.hopSpeed
 	if slideHop then D.stats.hops = (D.stats.hops or 0) + 1 end
-	-- pro hurt-hop: a fresh hit while someone is close hops to break their tracking, with a cooldown
+	-- pro hurt-hop: a fresh hit while grounded hops to break their tracking, with a cooldown
 	local hurtHop = false
 	if opts.pro and opts.hop and state.hurt and now - state.hurt <= PRO.hurtHopWithin
-		and self.gnd and state.slide <= 0 and not canSlide and not peekHold and nearVis <= PRO.dodgeDist
+		and self.gnd and state.slide <= 0 and not canSlide and not peekHold
 		and now - (state.hurtHopLast or -9) >= PRO.hurtHopGap and act.jump ~= 1 and not slideHop then
 		hurtHop, state.hurtHopLast = true, now
 		D.stats.dodgeHops = (D.stats.dodgeHops or 0) + 1
