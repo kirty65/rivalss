@@ -11,10 +11,10 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "3493b8a1", size = 49366, parts = {49366}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "b524602a", size = 49568, parts = {49568}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
-    ["brain.bin"] = {url = "brain.bin", v = "203d7c3f", size = 1056680, parts = {1056680}, keep = false},
+    ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
     ["Battleground.bin"] = {url = "Battleground.bin", v = "a9e6624a", size = 6423725, parts = {6423725}, keep = true},
@@ -151,7 +151,7 @@ local PRO = {
 	hurtWithin = 0.12, minFlip = 0.16,
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2,
-	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62,
+	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
 	parkourSpeed = 12, wallHopDist = 0.14, wallHopUp = 1.2, parkourBase = 1.1, parkourJit = 0.9, parkourGap = 0.5,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
 	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
@@ -972,9 +972,9 @@ local function decide()
 	else
 		state.dodgeDir, state.hurtPending = 0, false
 	end
-	-- roam weave: out of sight and running, strafe-feint on a jittered timer and around side walls
+	-- roam weave: out of sight and running, strafe-feint on a jittered timer, around side walls, and air-strafe
 	local roamDir = 0
-	if opts.pro and not seen and not lock and not peekHold and self.gnd and hspeed > PRO.weaveSpeed
+	if opts.pro and not seen and not lock and not peekHold and hspeed > PRO.weaveSpeed
 		and act.move > 0 and fw > 0.38 then
 		local prevDir = state.weaveDir or 0
 		local dir = prevDir
@@ -989,7 +989,7 @@ local function decide()
 			dir = math.random() < 0.5 and 1 or -1
 			state.weaveNext = nextWeave()
 		elseif now >= (state.weaveNext or 0) then
-			dir = -dir
+			if math.random() < PRO.weaveFlip then dir = -dir end
 			state.weaveNext = nextWeave()
 		end
 		if dir ~= 0 and blocked(dir) then
@@ -1057,8 +1057,9 @@ local function decide()
 		local rq, rq1 = Brain.route(D.map, self, foes)
 		local routeUp = math.max(rq.Y, rq1.Y) - pos.Y
 		local frontWall = math.min(self.lidar[2] or 1, self.lidar[3] or 1)
+		local sideWall = math.min(self.lidar[14] or 1, self.lidar[15] or 1, self.lidar[38] or 1, self.lidar[39] or 1)
 		local gapOk = now - (state.parkourLast or -9) >= PRO.parkourGap
-		if gapOk and (routeUp > PRO.wallHopUp or frontWall < PRO.wallHopDist or now >= state.parkourAt or landed) then
+		if gapOk and (routeUp > PRO.wallHopUp or frontWall < PRO.wallHopDist or sideWall < PRO.wallHopDist or now >= state.parkourAt or landed) then
 			parkourJump = true
 			state.parkourLast = now
 			state.parkourAt = now + PRO.parkourBase + math.random() * PRO.parkourJit
