@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "89c76c3e", size = 50708, parts = {50708}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "cc5172fe", size = 51513, parts = {51513}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -149,6 +149,7 @@ local PRO = {
 	-- dodge cadence: guides put pro strafe flips around every 0.3-0.7 s
 	dodgeBase = 0.49, dodgeJit = 0.19, dodgeMin = 0.30, dodgeMax = 0.68, dodgeDist = 68, dodgeWall = 0.15,
 	hurtWithin = 0.12, minFlip = 0.16, hurtHopWithin = 0.12, hurtHopGap = 0.85,
+	djDelay = 0.12, djGap = 0.55, djFall = -2,
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2,
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
@@ -357,7 +358,7 @@ local state = {
 	peekLow = true, wasPeek = false,
 	stuckAt = nil, stuckPos = nil, unstickUntil = 0, unstickAt = -9, unstickJump = false, unstickSide = 1,
 	hopAt = nil, weaveDir = 0, weaveNext = 0, parkourAt = nil, parkourLast = -9,
-	slideInAt = nil, slideInLast = -9, air = false,
+	slideInAt = nil, slideInLast = -9, air = false, airTime = 0, doubleJumpAt = -9,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -886,6 +887,7 @@ local function decide()
 	-- route says move but we are barely moving and the wall ahead is close: hop and side-step
 	local rootVel = root.AssemblyLinearVelocity
 	local hspeed = math.sqrt(rootVel.X * rootVel.X + rootVel.Z * rootVel.Z)
+	local airTime = self.gnd and 0 or (state.airTime or 0) + DT
 	local smartJump, smartDir = false, 0
 	if opts.smart and act.move > 0 and self.gnd then
 		if hspeed < 6 then
@@ -1086,7 +1088,17 @@ local function decide()
 	else
 		state.parkourAt = nil
 	end
-	hold("Space", act.jump == 1 or smartJump or slideHop or hurtHop or watchdogJump or parkourJump)
+	-- pro double jump: Fists give a second air jump; use it at the fall of a hidden sprint or a fresh hit
+	local doubleJump = false
+	if opts.pro and opts.jump and not self.gnd and melee.name == "Fists" and rootVel.Y < PRO.djFall
+		and airTime >= PRO.djDelay and now - (state.doubleJumpAt or -9) >= PRO.djGap and not peekHold
+		and ((not seen and not lock and hspeed > PRO.parkourSpeed and act.move > 0)
+			or (state.hurt and now - state.hurt <= PRO.hurtHopWithin)) then
+		doubleJump, state.doubleJumpAt = true, now
+		D.stats.doubleJumps = (D.stats.doubleJumps or 0) + 1
+	end
+	state.airTime = airTime
+	hold("Space", act.jump == 1 or smartJump or slideHop or hurtHop or doubleJump or watchdogJump or parkourJump)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
@@ -1099,7 +1111,7 @@ local function decide()
 	elseif state.slide <= 0.6 then
 		hold("C", false)
 	end
-	if act.jump == 1 or smartJump or slideHop or hurtHop or watchdogJump or parkourJump then state.slide = 0 end
+	if act.jump == 1 or smartJump or slideHop or hurtHop or doubleJump or watchdogJump or parkourJump then state.slide = 0 end
 	state.low = (act.low == 2 or state.slide > 0 or peekCrouch) and 1 or 0
 	state.air = not self.gnd
 	local ads = opts.zoom and lock and act.aim == 1 and weapon.melee == 0 and not state.rl and state.eq <= 0
@@ -1298,7 +1310,7 @@ function D.start()
 	state.unstickJump, state.unstickSide = false, 1
 	state.peekLow, state.wasPeek = true, false
 	state.hopAt, state.weaveDir, state.weaveNext, state.parkourAt, state.parkourLast = nil, 0, 0, nil, -9
-	state.slideInAt, state.slideInLast, state.hurtHopLast, state.air = nil, -9, -9, false
+	state.slideInAt, state.slideInLast, state.hurtHopLast, state.air, state.airTime, state.doubleJumpAt = nil, -9, -9, false, 0, -9
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()
