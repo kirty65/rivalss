@@ -11,10 +11,10 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "3d18e01c", size = 54335, parts = {54335}, keep = false},
-    ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
-    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
-    ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "7ef6074c", size = 57837, parts = {57837}, keep = false},
+    ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "48380be1", size = 15114, parts = {15114}, keep = false},
+    ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "5625ba2b", size = 15224, parts = {15224}, keep = false},
+    ["brain.bin"] = {url = "brain.bin", v = "ce7d32d3", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
     ["Battleground.bin"] = {url = "Battleground.bin", v = "a9e6624a", size = 6423725, parts = {6423725}, keep = true},
@@ -133,7 +133,7 @@ local opts = {
 }
 local D = {
 	opt = opts, gunsonly = true, on = false, heat = 0.6, held = {}, log = {},
-	stats = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0, unstick = 0, weaves = 0, parkour = 0, slides = 0}, cons = {},
+	stats = {steps = 0, shots = 0, hits = 0, kills = 0, reversals = 0, dodges = 0, hops = 0, gated = 0, unstick = 0, weaves = 0, parkour = 0, slides = 0, climbs = 0}, cons = {},
 	trk = {},
 }
 getgenv().NLRivalsAI = D
@@ -156,6 +156,9 @@ local PRO = {
 	weavePace = 0.0125, weavePaceMin = 0.75, weavePaceMax = 1.1,
 	parkourSpeed = 12, wallHopDist = 0.14, sideWallDist = 0.06, wallHopUp = 1.2, parkourGap = 0.9,
 	gapHopDist = 12, gapNear = 14, dropEdge = 2.5,
+	-- wall climb: map-verified ledges are approached, jumped at the face, slide-jumped when tall
+	climbPlainMax = 3.2, climbSlideMax = 5.8, climbDJMax = 7.0, climbWallDist = 2.2, climbSteer = 0.38,
+	climbSlideDist = 4.4, climbTimeout = 2.8, climbCooldown = 1.2, climbDoneGap = 0.45,
 	-- spacing: hold a working range instead of walking into their face or a blade
 	spaceGun = 18, spaceGunHard = 12, spaceBlade = 26, spaceBladeHard = 18, spaceWall = 0.22, spaceReload = 30, spaceReloadHard = 26, spaceLowHp = 24, spaceLowHard = 20,
 	-- jump discipline: one jump at a time, no hopping inside a visible gunfight
@@ -363,6 +366,7 @@ local state = {
 	stuckAt = nil, stuckPos = nil, unstickUntil = 0, unstickAt = -9, unstickJump = false, unstickSide = 1,
 	hopAt = nil, weaveDir = 0, weaveNext = 0, parkourLast = -9, jumpAt = -9,
 	slideInAt = nil, slideInLast = -9, air = false, airTime = 0, doubleJumpAt = -9,
+	climb = nil, climbEnd = -9,
 }
 -- 16 headings, 3 rays each. keep the order the net was trained on
 local rays = {}
@@ -907,8 +911,35 @@ local function decide()
 	local moveFw = act.move > 0 and math.cos((act.move - 1) * math.pi / 4) or 0
 	local spacingHold = opts.pro and weapon.melee == 0 and moveFw > 0.38
 		and (nearGun <= spaceGunKeep or nearBlade <= PRO.spaceBlade)
+	-- pro climb: hidden near a map-verified ledge; commit, jump at the face, slide-jump the tall ones
+	local djWeapon = melee.name == "Fists" or melee.name == "Bow" or melee.name == "Daggers"
+	local climbing = false
+	if state.climb then
+		local t = state.climb.t
+		local age = now - state.climb.at
+		if not opts.pro or not opts.jump or seen or peekHold or lock or age > PRO.climbTimeout then
+			state.climb, state.climbEnd = nil, now + PRO.climbCooldown
+		elseif state.climb.jumped and self.gnd and now - state.climb.jumpedAt > 0.2 then
+			if pos.Y >= t.y - 0.45 then
+				D.stats.climbs = (D.stats.climbs or 0) + 1
+				state.climb, state.climbEnd = nil, now + PRO.climbDoneGap
+			else
+				state.climb, state.climbEnd = nil, now + PRO.climbCooldown
+			end
+		end
+	end
+	if not state.climb and opts.pro and opts.jump and Brain.climb and not seen and not peekHold and not lock
+		and self.gnd and act.move > 0 and now - (state.climbEnd or -9) >= PRO.climbCooldown then
+		local slideOn = opts.slide and opts.hop
+		local maxRise = djWeapon and PRO.climbDJMax or (slideOn and PRO.climbSlideMax or PRO.climbPlainMax)
+		local t = Brain.climb(D.map, pos, yaw, maxRise)
+		if t and t.dist <= PRO.climbSlideDist then
+			state.climb = {t = t, at = now, jumped = false, slid = false, djed = false}
+		end
+	end
+	climbing = state.climb ~= nil
 	local smartJump, smartDir = false, 0
-	if opts.smart and act.move > 0 and self.gnd and not spacingHold
+	if opts.smart and act.move > 0 and self.gnd and not spacingHold and not climbing
 		and (not seen or nearVis > PRO.jumpCombatDist) then
 		if hspeed < 6 then
 			local hi = ((act.move - 1) * 2) % 16
@@ -924,7 +955,7 @@ local function decide()
 	-- moved for stuckWindow. hop once, then hold a side-step for unstickTime; sides alternate
 	-- and actions keep unstickMinGap between them.
 	local watchdogJump, watchdogDir = false, 0
-	if opts.smart and not spacingHold then
+	if opts.smart and not spacingHold and not climbing then
 		if act.move > 0 and hspeed < PRO.stuckSpeed then
 			local anchor = state.stuckPos
 			if not anchor then
@@ -955,7 +986,7 @@ local function decide()
 	local angle = (act.move - 1) * math.pi / 4
 	local fw, rt = act.move > 0 and math.cos(angle) or 0, act.move > 0 and -math.sin(angle) or 0
 	-- pro spacing: with a gun out, stop walking in and backpedal off a blade; the strafe carries the dodge
-	if opts.pro and weapon.melee == 0 and fw > 0 then
+	if opts.pro and weapon.melee == 0 and fw > 0 and not climbing then
 		local blockedBack = math.min(self.lidar[26] or 1, self.lidar[27] or 1) < PRO.spaceWall
 		local hardGun = PRO.spaceGunHard
 		if state.rl then hardGun = PRO.spaceReloadHard
@@ -971,7 +1002,7 @@ local function decide()
 	hold("S", fw < -0.38)
 	-- pro dodge: alternate strafes on a jittered timer, flip early when hit, and avoid side walls
 	local dodgeDir = 0
-	if opts.pro and opts.dodge and nearVis <= PRO.dodgeDist then
+	if opts.pro and opts.dodge and nearVis <= PRO.dodgeDist and not climbing then
 		local prevDir = state.dodgeDir
 		local dir, reset = prevDir, false
 		local function nextDodge()
@@ -1012,7 +1043,7 @@ local function decide()
 	-- pro weave: while running outside dodge range (or unseen), strafe-feint on a jittered timer, around side walls, and air-strafe
 	local roamDir = 0
 	local dodging = opts.pro and opts.dodge and nearVis <= PRO.dodgeDist
-	if opts.pro and not peekHold and not dodging and hspeed > PRO.weaveSpeed
+	if opts.pro and not peekHold and not dodging and not climbing and hspeed > PRO.weaveSpeed
 		and act.move > 0 and fw > 0.38 then
 		local prevDir = state.weaveDir or 0
 		local dir = prevDir
@@ -1061,6 +1092,24 @@ local function decide()
 		hold("D", rt > 0.38)
 		hold("A", rt < -0.38)
 	end
+	-- climb steering overrides the brain's travel keys while a ledge is locked in
+	local climbSlide, climbDist = false, 999
+	if climbing then
+		local t = state.climb.t
+		local dx, dz = t.x - pos.X, t.z - pos.Z
+		climbDist = math.sqrt(dx * dx + dz * dz)
+		if climbDist > 1e-4 then
+			local sy, cy = math.sin(yaw), math.cos(yaw)
+			local dfw, drt = (dx * sy + dz * cy) / climbDist, (-dx * cy + dz * sy) / climbDist
+			hold("W", dfw > PRO.climbSteer)
+			hold("S", dfw < -PRO.climbSteer)
+			hold("D", drt > PRO.climbSteer)
+			hold("A", drt < -PRO.climbSteer)
+		end
+		climbSlide = t.rise > PRO.climbPlainMax and opts.slide and opts.hop and self.gnd and not state.climb.slid
+			and state.slide <= 0 and state.slcd <= 0 and climbDist <= PRO.climbSlideDist
+		if climbSlide then state.climb.slid = true end
+	end
 	-- route lookahead shared by the ledge slide and parkour checks
 	local rq, rq1, rpd
 	if opts.pro and not seen and not peekHold and not lock and self.gnd and act.move > 0 and fw > 0.38
@@ -1070,7 +1119,7 @@ local function decide()
 	local dropAhead = rq ~= nil and math.min(rq.Y, rq1.Y) < pos.Y - PRO.dropEdge
 	-- pro slide start: hidden and sprinting, fire a slide on a jittered cadence, any landing or a route drop
 	local proSlide, landed = false, state.air and self.gnd
-	if opts.pro and opts.slide and opts.hop and not seen and not peekHold and not lock
+	if opts.pro and opts.slide and opts.hop and not seen and not peekHold and not lock and not climbing
 		and self.gnd and act.low == 0 and act.jump ~= 1 and act.move > 0 and fw > 0.38
 		and hspeed > PRO.slideInSpeed and state.slide <= 0 and state.slcd <= 0 then
 		if landed or dropAhead then
@@ -1091,7 +1140,8 @@ local function decide()
 	-- pro slide-hop: jump out of a slide while it still carries speed; never inside a visible close fight
 	local combatClose = seen and nearVis <= PRO.jumpCombatDist
 	local jumpReady = now - (state.jumpAt or -9) >= PRO.jumpGap
-	local canSlide = (act.low == 1 or proSlide) and self.gnd and state.slide <= 0 and state.slcd <= 0 and act.move > 0
+	local canSlide = (act.low == 1 or proSlide or climbSlide) and self.gnd and state.slide <= 0 and state.slcd <= 0
+		and (act.move > 0 or climbing)
 	local slideHop = opts.pro and opts.hop and act.jump ~= 1 and jumpReady and not combatClose
 		and state.slide >= PRO.hopMin
 		and state.slide <= math.min(PRO.hopMax, state.hopAt or PRO.hopMax)
@@ -1106,6 +1156,19 @@ local function decide()
 		hurtHop, state.hurtHopLast = true, now
 		D.stats.dodgeHops = (D.stats.dodgeHops or 0) + 1
 	end
+	-- pro climb jump: at the wall face; tall ledges wait for the slide window, double-jump weapons mantle below the lip
+	local climbJump, climbDJ = false, false
+	if climbing then
+		local t = state.climb.t
+		local tallSlide = t.rise > PRO.climbPlainMax and opts.slide and opts.hop
+		if self.gnd and jumpReady and climbDist <= PRO.climbWallDist then
+			if not tallSlide or (state.slide >= PRO.hopMin and state.slide <= PRO.hopMax) then climbJump = true end
+		end
+		if not self.gnd and djWeapon and state.climb.jumped and not state.climb.djed and jumpReady
+			and airTime >= PRO.djDelay and pos.Y < t.y - 0.05 then
+			climbDJ = true
+		end
+	end
 	-- pro peek height: alternate standing and crouched holds so a repeat peek is not at the same height
 	if D.peek and not state.wasPeek then state.peekLow = not state.peekLow end
 	state.wasPeek = D.peek and true or false
@@ -1113,7 +1176,7 @@ local function decide()
 	-- pro parkour: out of sight and sprinting, hop only for a real rise, wall or map gap; no flat-ground cadence
 	local parkourJump = false
 	if opts.pro and opts.jump and self.gnd and not seen and not peekHold and not lock and state.slide <= 0
-		and act.move > 0 and fw > 0.38 and hspeed > PRO.parkourSpeed and act.jump ~= 1 and not canSlide then
+		and not climbing and act.move > 0 and fw > 0.38 and hspeed > PRO.parkourSpeed and act.jump ~= 1 and not canSlide then
 		if not rq then rq, rq1, rpd = Brain.route(D.map, self, foes) end
 		local routeUp = math.max(rq.Y, rq1.Y) - pos.Y
 		local frontWall = math.min(self.lidar[2] or 1, self.lidar[3] or 1)
@@ -1128,9 +1191,8 @@ local function decide()
 	end
 	-- pro double jump: Fists, Bow and Daggers give a second air jump; use it at the fall of a hidden sprint or a fresh hit
 	local doubleJump = false
-	local djWeapon = melee.name == "Fists" or melee.name == "Bow" or melee.name == "Daggers"
-	if opts.pro and opts.jump and jumpReady and not self.gnd and djWeapon and rootVel.Y < PRO.djFall
-		and airTime >= PRO.djDelay and now - (state.doubleJumpAt or -9) >= PRO.djGap and not peekHold
+	if opts.pro and opts.jump and jumpReady and not self.gnd and djWeapon and not climbing
+		and rootVel.Y < PRO.djFall and airTime >= PRO.djDelay and now - (state.doubleJumpAt or -9) >= PRO.djGap and not peekHold
 		and ((not seen and not lock and hspeed > PRO.parkourSpeed and act.move > 0)
 			or (state.hurt and now - state.hurt <= PRO.hurtHopWithin and (not seen or nearVis > PRO.hurtHopNear))) then
 		doubleJump, state.doubleJumpAt = true, now
@@ -1139,22 +1201,34 @@ local function decide()
 	-- brain jump only when it has a job: finish a slide out of combat, or clear a wall ahead, one at a time
 	local brainJump = act.jump == 1
 	if opts.pro and brainJump then
-		local wallAhead = math.min(self.lidar[2] or 1, self.lidar[3] or 1) < PRO.wallHopDist
-		local slideCancel = self.gnd and state.slide >= PRO.hopMin and not combatClose
-		if not slideCancel and (combatClose or not jumpReady or not self.gnd or not wallAhead) then
+		if climbing then
 			brainJump = false
+		else
+			local wallAhead = math.min(self.lidar[2] or 1, self.lidar[3] or 1) < PRO.wallHopDist
+			local slideCancel = self.gnd and state.slide >= PRO.hopMin and not combatClose
+			if not slideCancel and (combatClose or not jumpReady or not self.gnd or not wallAhead) then
+				brainJump = false
+			end
 		end
+	end
+	if climbDJ then
+		state.climb.djed = true
+		D.stats.doubleJumps = (D.stats.doubleJumps or 0) + 1
 	end
 	state.airTime = airTime
 	local jumpNow = brainJump or (smartJump and jumpReady) or slideHop or hurtHop or doubleJump or watchdogJump or parkourJump
-	if jumpNow then state.jumpAt = now end
+		or climbJump or climbDJ
+	if jumpNow then
+		if climbing and not state.climb.jumped then state.climb.jumped, state.climb.jumpedAt = true, now end
+		state.jumpAt = now
+	end
 	hold("Space", jumpNow)
 	if canSlide then
 		hold("C", true)
 		state.slide, state.slcd, state.sy = 1, 1.25, pos.Y
 		state.hopAt = PRO.hopMax - math.random() * PRO.hopJit
 		D.stats.slides = (D.stats.slides or 0) + 1
-	elseif slideHop then
+	elseif slideHop or jumpNow then
 		hold("C", false)
 	elseif act.low == 2 or peekCrouch then
 		hold("C", true)
@@ -1361,6 +1435,7 @@ function D.start()
 	state.peekLow, state.wasPeek = true, false
 	state.hopAt, state.weaveDir, state.weaveNext, state.parkourLast, state.jumpAt = nil, 0, 0, -9, -9
 	state.slideInAt, state.slideInLast, state.hurtHopLast, state.air, state.airTime, state.doubleJumpAt = nil, -9, -9, false, 0, -9
+	state.climb, state.climbEnd = nil, -9
 	D.trk, D.aim, D.aimId, D.peek, D.lock = {}, nil, nil, false, false
 	say("getting ready")
 	changed()

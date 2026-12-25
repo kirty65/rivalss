@@ -84,6 +84,90 @@ end
 local function nxt(M, a, t) return buffer.readi16(M.b, M.x + (a * M.n + t) * 2) end
 local function dist(M, a, t) return buffer.readu16(M.b, M.d + (a * M.n + t) * 2) / 50 end
 B.node, B.npos, B.nxt = node, npos, nxt
+-- voxel probes: negative cell values are solid; top(M, x, z) is the highest solid layer in that column
+local function solid(M, x, y, z)
+    local d = M.h.dim
+    if x < 0 or y < 0 or z < 0 or x >= d[1] or y >= d[2] or z >= d[3] then return false end
+    return buffer.readi16(M.b, M.l + ((x * d[2] + y) * d[3] + z) * 2) < 0
+end
+local function top(M, x, z)
+    local d, c = M.h.dim, M.col
+    if not c then c = {} M.col = c end
+    local k = x * d[3] + z
+    local t = c[k]
+    if t == nil then
+        t = -1
+        if x >= 0 and z >= 0 and x < d[1] and z < d[3] then
+            for y = d[2] - 1, 0, -1 do if solid(M, x, y, z) then t = y break end end
+        end
+        c[k] = t
+    end
+    return t
+end
+local function head(M, x, t, z, h)
+    for i = 1, h do if solid(M, x, t + i, z) then return false end end
+    return true
+end
+local function open(M, x, y, z)
+    -- body clearance: five cells free from feet layer up, floor within two layers below
+    for i = 0, 4 do if solid(M, x, y + i, z) then return false end end
+    return solid(M, x, y - 1, z) or solid(M, x, y - 2, z) or solid(M, x, y - 3, z)
+end
+B.solid, B.top = solid, top
+-- nearest map-checked ledge a hidden runner can climb onto: rise 1.6..maxRise, flat headroomed top, open approach
+function B.climb(M, pos, yaw, maxRise)
+    local cx, fy, cz = math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z)
+    maxRise = maxRise or 5.9
+    local steps = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+    local best, bx, bz, by, brise, bd
+    for ox = -4, 4 do
+        for oz = -4, 4 do
+            if ox ~= 0 or oz ~= 0 then
+                local dd = sqrt(ox * ox + oz * oz)
+                if dd <= 4.4 then
+                    local x, z = cx + ox, cz + oz
+                    local t = top(M, x, z)
+                    local rise = t + 1 - pos.Y
+                    if t >= 0 and rise >= 1.6 and rise <= maxRise and head(M, x, t, z, 5) then
+                        local flat = 0
+                        for _, e in ipairs(steps) do
+                            if top(M, x + e[1], z + e[2]) == t and head(M, x + e[1], t, z + e[2], 5) then flat += 1 end
+                        end
+                        if flat >= 1 then
+                            local approach = false
+                            for _, e in ipairs(steps) do
+                                local nx, nz = x + e[1], z + e[2]
+                                local px, pz = nx + 0.5 - pos.X, nz + 0.5 - pos.Z
+                                local nd = sqrt(px * px + pz * pz)
+                                if nd < dd - 0.01 and open(M, nx, fy, nz) then
+                                    local ok = true
+                                    if nd > 0.05 then
+                                        local step = 0.75 / nd
+                                        for s = step, 1, step do
+                                            if not open(M, math.floor(pos.X + px * s), fy, math.floor(pos.Z + pz * s)) then ok = false break end
+                                        end
+                                    end
+                                    if ok then approach = true break end
+                                end
+                            end
+                            if approach then
+                                local off = abs(wrap(atan2(x + 0.5 - pos.X, z + 0.5 - pos.Z) - (yaw or 0)))
+                                if off <= 1.9 then
+                                    local score = dd + off * 1.6 - rise * 0.08
+                                    if not best or score < best then
+                                        best, bx, bz, by, brise, bd = score, x, z, t + 1, rise, dd
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not best then return nil end
+    return {x = bx + 0.5, y = by, z = bz + 0.5, rise = brise, dist = bd}
+end
 -- trap pairs store nxt[a][b]=a with dist 999: b cannot be reached from a through the stored policy
 local function lost(M, a, b) return a ~= b and (nxt(M, a, b) == a or dist(M, a, b) >= 900) end
 -- closest node to b that a can actually reach; nil when a is cut off from every other node
