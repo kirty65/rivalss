@@ -153,7 +153,15 @@ local function firstHop(M, a, b, d)
             if v.k == rt.hop then return rt.hop end
         end
     end
-    local pick = pool[math.floor(math.random() * #pool) + 1] or pool[1]
+    local pick
+    if rt and rt.a == a and #pool > 1 then
+        local alt = {}
+        for _, v in ipairs(pool) do
+            if v.k ~= rt.hop then alt[#alt + 1] = v end
+        end
+        if #alt > 0 then pick = alt[math.floor(math.random() * #alt) + 1] end
+    end
+    pick = pick or pool[math.floor(math.random() * #pool) + 1] or pool[1]
     M.rt = {a = a, hop = pick.k, till = now + 0.5}
     return pick.k
 end
