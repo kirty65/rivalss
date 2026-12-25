@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "bc61c4ff", size = 50665, parts = {50665}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "d10bbbcf", size = 50745, parts = {50745}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -974,9 +974,10 @@ local function decide()
 	else
 		state.dodgeDir, state.hurtPending = 0, false
 	end
-	-- roam weave: out of sight and running, strafe-feint on a jittered timer, around side walls, and air-strafe
+	-- pro weave: while running outside dodge range (or unseen), strafe-feint on a jittered timer, around side walls, and air-strafe
 	local roamDir = 0
-	if opts.pro and not seen and not lock and not peekHold and hspeed > PRO.weaveSpeed
+	local dodging = opts.pro and opts.dodge and nearVis <= PRO.dodgeDist
+	if opts.pro and not peekHold and not dodging and hspeed > PRO.weaveSpeed
 		and act.move > 0 and fw > 0.38 then
 		local prevDir = state.weaveDir or 0
 		local dir = prevDir
