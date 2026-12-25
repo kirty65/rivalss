@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "cc5172fe", size = 51513, parts = {51513}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "690145af", size = 51919, parts = {51919}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -155,7 +155,7 @@ local PRO = {
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
 	weavePace = 0.0125, weavePaceMin = 0.75, weavePaceMax = 1.1,
 	parkourSpeed = 12, wallHopDist = 0.14, wallHopUp = 1.2, parkourBase = 1.1, parkourJit = 0.9, parkourGap = 0.5,
-	gapHopDist = 12, gapNear = 14,
+	gapHopDist = 12, gapNear = 14, dropEdge = 2.5,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
 	trkLife = 1.5, trkDrop = 5, velTau = 0.06, velMin = 0.5, velMax = 80, revVel = 2,
 	katanaDist = 120,
@@ -1028,12 +1028,19 @@ local function decide()
 		hold("D", rt > 0.38)
 		hold("A", rt < -0.38)
 	end
-	-- pro slide start: hidden and sprinting, fire a slide on a jittered cadence or on any landing
+	-- route lookahead shared by the ledge slide and parkour checks
+	local rq, rq1, rpd
+	if opts.pro and not seen and not peekHold and not lock and self.gnd and act.move > 0 and fw > 0.38
+		and hspeed > PRO.parkourSpeed then
+		rq, rq1, rpd = Brain.route(D.map, self, foes)
+	end
+	local dropAhead = rq ~= nil and math.min(rq.Y, rq1.Y) < pos.Y - PRO.dropEdge
+	-- pro slide start: hidden and sprinting, fire a slide on a jittered cadence, any landing or a route drop
 	local proSlide, landed = false, state.air and self.gnd
 	if opts.pro and opts.slide and opts.hop and not seen and not peekHold and not lock
 		and self.gnd and act.low == 0 and act.jump ~= 1 and act.move > 0 and fw > 0.38
 		and hspeed > PRO.slideInSpeed and state.slide <= 0 and state.slcd <= 0 then
-		if landed then
+		if landed or dropAhead then
 			proSlide, state.slideInLast = true, now
 			state.slideInAt = now + PRO.slideInBase + math.random() * PRO.slideInJit
 		else
@@ -1073,7 +1080,7 @@ local function decide()
 		if state.parkourAt == nil then
 			state.parkourAt = now + PRO.parkourBase + math.random() * PRO.parkourJit
 		end
-		local rq, rq1, rpd = Brain.route(D.map, self, foes)
+		if not rq then rq, rq1, rpd = Brain.route(D.map, self, foes) end
 		local routeUp = math.max(rq.Y, rq1.Y) - pos.Y
 		local frontWall = math.min(self.lidar[2] or 1, self.lidar[3] or 1)
 		local sideWall = math.min(self.lidar[14] or 1, self.lidar[15] or 1, self.lidar[38] or 1, self.lidar[39] or 1)
