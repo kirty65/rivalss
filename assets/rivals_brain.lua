@@ -84,6 +84,19 @@ end
 local function nxt(M, a, t) return buffer.readi16(M.b, M.x + (a * M.n + t) * 2) end
 local function dist(M, a, t) return buffer.readu16(M.b, M.d + (a * M.n + t) * 2) / 50 end
 B.node, B.npos, B.nxt = node, npos, nxt
+-- trap pairs store nxt[a][b]=a with dist 999: b cannot be reached from a through the stored policy
+local function lost(M, a, b) return a ~= b and (nxt(M, a, b) == a or dist(M, a, b) >= 900) end
+-- closest node to b that a can actually reach; nil when a is cut off from every other node
+local function detour(M, a, b)
+    local tp, best, bn = npos(M, b), math.huge, nil
+    for k = 0, M.n - 1 do
+        if k ~= a and nxt(M, a, k) ~= a and dist(M, a, k) < 900 then
+            local d = (npos(M, k) - tp).Magnitude
+            if d < best then best, bn = d, k end
+        end
+    end
+    return bn
+end
 local function target(me, foes)
     local best, tg = math.huge, foes[1].kpos
     for _, f in foes do
@@ -95,7 +108,9 @@ end
 -- where a person would look while nobody is in view: a bit ahead along the way towards the enemy
 function B.ahead(M, me, foes)
     local tg = target(me, foes) local a, b = node(M, me.pos), node(M, tg)
-    if a < 0 or b < 0 or dist(M, a, b) < 24 then return tg end
+    if a < 0 or b < 0 then return tg end
+    if lost(M, a, b) then b = detour(M, a, b) or b end
+    if lost(M, a, b) or dist(M, a, b) < 24 then return tg end
     for _ = 1, 4 do a = nxt(M, a, b) end
     return npos(M, a)
 end
@@ -103,6 +118,8 @@ function B.route(M, me, foes)
     local tg = target(me, foes)
     local a, b = node(M, me.pos), node(M, tg)
     if a < 0 or b < 0 then return tg, tg, (tg - me.pos).Magnitude end
+    if lost(M, a, b) then b = detour(M, a, b) end
+    if not b or lost(M, a, b) then return tg, tg, (tg - me.pos).Magnitude end
     local x = nxt(M, a, b) local y = nxt(M, x, b) local d = dist(M, a, b)
     return d < 12 and tg or npos(M, y), npos(M, x), min(d, 900)
 end

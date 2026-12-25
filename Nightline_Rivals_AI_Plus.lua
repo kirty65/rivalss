@@ -12,9 +12,9 @@ local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
     ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "39176772", size = 42011, parts = {42011}, keep = false},
-    ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "448c7890", size = 8241, parts = {8241}, keep = false},
+    ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "260fc35f", size = 9066, parts = {9066}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
-    ["brain.bin"] = {url = "brain.bin", v = "5712866c", size = 1056680, parts = {1056680}, keep = false},
+    ["brain.bin"] = {url = "brain.bin", v = "6d5aba53", size = 1056680, parts = {1056680}, keep = false},
     ["Arena.bin"] = {url = "Arena.bin", v = "2c7293b3", size = 1065157, parts = {1065157}, keep = true},
     ["Backrooms.bin"] = {url = "Backrooms.bin", v = "bcf5fbd2", size = 1138394, parts = {1138394}, keep = true},
     ["Battleground.bin"] = {url = "Battleground.bin", v = "a9e6624a", size = 6423725, parts = {6423725}, keep = true},
@@ -298,8 +298,9 @@ local function _stepGhost(dt, pos)
 	if node < 0 then node = g.last or 0 end
 	g.last = node
 	if node == g.goal then g.goal = math.random(0, map.n - 1) end
-	local to = Brain.npos(map, Brain.nxt(map, node, g.goal)) - g.pos
-	if to.Magnitude < 1.5 then to = Brain.npos(map, Brain.nxt(map, Brain.nxt(map, node, g.goal), g.goal)) - g.pos end
+	local q, q1 = Brain.route(map, {pos = g.pos}, {{kpos = Brain.npos(map, g.goal)}})
+	local to = q1 - g.pos
+	if to.Magnitude < 1.5 then to = q - g.pos end
 	g.vel = to.Magnitude > 0.1 and to.Unit * 16 or Vector3.zero
 	g.pos += g.vel * dt
 	g.yaw = math.atan2(g.vel.X, g.vel.Z)
