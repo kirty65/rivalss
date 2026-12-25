@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "dc12b3f0", size = 53637, parts = {53637}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "fdde4a26", size = 53636, parts = {53636}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -148,7 +148,7 @@ local PRO = {
 	peekKeep = 0.45, peekDist = 90,
 	-- dodge cadence: guides put pro strafe flips around every 0.3-0.7 s
 	dodgeBase = 0.49, dodgeJit = 0.19, dodgeMin = 0.30, dodgeMax = 0.68, dodgeDist = 68, dodgeWall = 0.15,
-	hurtWithin = 0.12, minFlip = 0.16, hurtHopWithin = 0.12, hurtHopGap = 0.85,
+	hurtWithin = 0.12, minFlip = 0.16, hurtHopWithin = 0.12, hurtHopGap = 1.2,
 	djDelay = 0.12, djGap = 0.55, djFall = -2,
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2,
