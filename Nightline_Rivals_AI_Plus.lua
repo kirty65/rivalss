@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "73ee97ed", size = 54099, parts = {54099}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "f80d78e8", size = 54143, parts = {54143}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -1129,7 +1129,7 @@ local function decide()
 	if opts.pro and opts.jump and jumpReady and not self.gnd and djWeapon and rootVel.Y < PRO.djFall
 		and airTime >= PRO.djDelay and now - (state.doubleJumpAt or -9) >= PRO.djGap and not peekHold
 		and ((not seen and not lock and hspeed > PRO.parkourSpeed and act.move > 0)
-			or (state.hurt and now - state.hurt <= PRO.hurtHopWithin)) then
+			or (state.hurt and now - state.hurt <= PRO.hurtHopWithin and (not seen or nearVis > PRO.hurtHopNear))) then
 		doubleJump, state.doubleJumpAt = true, now
 		D.stats.doubleJumps = (D.stats.doubleJumps or 0) + 1
 	end
