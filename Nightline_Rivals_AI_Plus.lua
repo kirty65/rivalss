@@ -11,7 +11,7 @@ end
 local BASE = normBase(getgenv().RivalsAIBase or MIRROR)
 local AI, KEEP = "Nightline/rivals/ai/", "Nightline/rivals/live/"
 local FILES = {
-    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "2ff10ac8", size = 50085, parts = {50085}, keep = false},
+    ["rivals_ai.lua"] = {url = "rivals_ai.lua", v = "b465d27f", size = 50254, parts = {50254}, keep = false},
     ["rivals_brain.lua"] = {url = "rivals_brain.lua", v = "9d29d68d", size = 11144, parts = {11144}, keep = false},
     ["rivals_menu.lua"] = {url = "rivals_menu.lua", v = "0e7e75c4", size = 15183, parts = {15183}, keep = false},
     ["brain.bin"] = {url = "brain.bin", v = "680f126c", size = 1056680, parts = {1056680}, keep = false},
@@ -152,6 +152,7 @@ local PRO = {
 	hopMin = 0.35, hopMax = 0.88, hopJit = 0.11, hopSpeed = 5,
 	slideInSpeed = 17, slideInBase = 1.6, slideInJit = 1.3, slideInGap = 1.2, chainWindow = 1.2,
 	weaveSpeed = 11, weaveBase = 0.42, weaveJit = 0.2, weaveMin = 0.22, weaveMax = 0.62, weaveFlip = 0.72,
+	weavePace = 0.0125, weavePaceMin = 0.75, weavePaceMax = 1.1,
 	parkourSpeed = 12, wallHopDist = 0.14, wallHopUp = 1.2, parkourBase = 1.1, parkourJit = 0.9, parkourGap = 0.5,
 	gapHopDist = 12, gapNear = 14,
 	headRad = 1.0, bodyRad = 1.45, gatePad = 0.012, meleeReach = 7.5,
@@ -984,7 +985,8 @@ local function decide()
 			return math.min(self.lidar[h * 3 + 2] or 1, self.lidar[h * 3 + 3] or 1) < PRO.dodgeWall
 		end
 		local function nextWeave()
-			return now + math.clamp(PRO.weaveBase + (math.random() * 2 - 1) * PRO.weaveJit, PRO.weaveMin, PRO.weaveMax)
+			local pace = math.clamp(1 - (hspeed - 16) * PRO.weavePace, PRO.weavePaceMin, PRO.weavePaceMax)
+			return now + math.clamp((PRO.weaveBase + (math.random() * 2 - 1) * PRO.weaveJit) * pace, PRO.weaveMin, PRO.weaveMax)
 		end
 		if dir == 0 then
 			dir = math.random() < 0.5 and 1 or -1
